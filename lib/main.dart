@@ -286,7 +286,6 @@ Future<void> unreadNotificationsCount() async {
 
   final context = await ApiClient.contextFromPrefs();
   if (context == null) return;
-
   final response = await NotificationsApi.fetchUnreadCount(context: context);
 
   if (response.statusCode == 200) {
