@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'dart:io';
+import '../api/api_client.dart';
+import '../api/employee_api.dart';
+import '../api/leave_api.dart';
 
 class LeaveAllocationRequest extends StatefulWidget {
   const LeaveAllocationRequest({super.key});
@@ -74,7 +76,6 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
   bool permissionLeaveOverviewCheck = false;
   bool permissionMyLeaveRequestCheck = false;
   bool permissionLeaveAllocationCheck = false;
-  bool _isShimmer = true;
   XFile? pickedFile;
   String fileName = '';
   String filePath = '';
@@ -106,7 +107,6 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
     getBaseUrl();
     fetchToken();
     prefetchData();
-    _simulateLoading();
 
     _tabController =
         TabController(length: allocationCheck ? 2 : 1, vsync: this);
@@ -160,22 +160,17 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
     super.dispose();
   }
 
-  Future<void> _simulateLoading() async {
-    await Future.delayed(const Duration(seconds: 5));
-    setState(() {
-      _isShimmer = false;
-    });
-  }
-
   Future<void> permissionLeaveOverviewChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-perm/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) {
+      setState(() {
+        _isLoadingMore = false;
+        isLoading = false;
+      });
+      return;
+    }
+    final response = await LeaveApi.get(context, 'check-perm/');
     if (response.statusCode == 200) {
       permissionLeaveOverviewCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -188,13 +183,15 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> permissionLeaveTypeChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) {
+      setState(() {
+        _isLoadingMore = false;
+        isLoading = false;
+      });
+      return;
+    }
+    final response = await LeaveApi.get(context, 'check-type/');
     if (response.statusCode == 200) {
       permissionLeaveTypeCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -207,13 +204,15 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> permissionLeaveRequestChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-request/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) {
+      setState(() {
+        _isLoadingMore = false;
+        isLoading = false;
+      });
+      return;
+    }
+    final response = await LeaveApi.get(context, 'check-request/');
     if (response.statusCode == 200) {
       permissionLeaveRequestCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -226,13 +225,9 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> permissionLeaveAssignChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-assign/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(context, 'check-assign/');
     if (response.statusCode == 200) {
       permissionLeaveAssignCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -268,14 +263,13 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null || employeeId == null) return;
+    final response = await EmployeeApi.fetchEmployee(
+      context,
+      employeeId: employeeId,
+    );
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -531,13 +525,9 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> checkUserAllocation() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-allocation');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(context, 'check-allocation');
 
     if (response.statusCode == 200) {
       allocationCheck = true;
@@ -550,13 +540,9 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getLeaveTypes() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/leave-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(context, 'leave-type/');
 
     if (response.statusCode == 200) {
       setState(() {
@@ -573,28 +559,25 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
   Future<void> updateRequest(Map<String, dynamic> updatedDetails, checkFile,
       String fileName, String filePath) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
     var itemId = updatedDetails['id'];
     for (var leaveType in leaveType) {
       if (leaveType['name'] == updatedDetails['leave_type']) {}
     }
-    var request = http.MultipartRequest('PUT',
-        Uri.parse('$typedServerUrl/api/leave/allocation-request/$itemId/'));
-    request.fields['description'] = updatedDetails['description'];
-    request.fields['requested_days'] = updatedDetails['requested_days'];
-    request.fields['leave_type_id'] =
-        updatedDetails['leave_type_id'].toString();
-    request.fields['employee_id'] = updatedDetails['employee_id'].toString();
-    if (checkFile) {
-      var attachment =
-          await http.MultipartFile.fromPath('attachment', filePath);
-      request.files.add(attachment);
-    }
-
-    request.headers['Authorization'] = 'Bearer $token';
-
-    var response = await request.send();
+    final response = await LeaveApi.multipart(
+      context,
+      method: 'PUT',
+      path: 'allocation-request/$itemId/',
+      fields: {
+        'description': updatedDetails['description'],
+        'requested_days': updatedDetails['requested_days'],
+        'leave_type_id': updatedDetails['leave_type_id'].toString(),
+        'employee_id': updatedDetails['employee_id'].toString(),
+      },
+      fileField: checkFile ? 'attachment' : null,
+      filePath: checkFile ? filePath : null,
+    );
 
     if (response.statusCode == 201) {
       isSaveClick = false;
@@ -606,8 +589,7 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
       await getMyAllocationRequest();
     } else {
       isSaveClick = true;
-      var responseBody = await response.stream.bytesToString();
-      var errorJson = jsonDecode(responseBody);
+      var errorJson = jsonDecode(response.body);
       setState(() {
         if (errorJson.containsKey("description")) {
           _errorMessage = errorJson["description"];
@@ -628,20 +610,18 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getEmployees() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
 
     employeeItem.clear();
     int page = 1;
     bool hasMore = true;
 
     while (hasMore) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await EmployeeApi.get(
+        context,
+        'employee-selector?page=$page',
+      );
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -675,29 +655,24 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
   Future<void> updateMyRequest(Map<String, dynamic> updatedDetails, checkFile,
       String fileName, String filePath) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
     var itemId = updatedDetails['id'];
     var employeeID = prefs.getInt("employee_id");
 
-    var request = http.MultipartRequest(
-        'PUT',
-        Uri.parse(
-            '$typedServerUrl/api/leave/user-allocation-request/$itemId/'));
-    request.fields['description'] = updatedDetails['description'];
-    request.fields['requested_days'] = updatedDetails['requested_days'];
-    request.fields['leave_type_id'] =
-        updatedDetails['leave_type_id'].toString();
-    request.fields['employee_id'] = employeeID.toString();
-
-    if (checkFile) {
-      var attachment =
-          await http.MultipartFile.fromPath('attachment', filePath);
-      request.files.add(attachment);
-    }
-
-    request.headers['Authorization'] = 'Bearer $token';
-    var response = await request.send();
+    final response = await LeaveApi.multipart(
+      context,
+      method: 'PUT',
+      path: 'user-allocation-request/$itemId/',
+      fields: {
+        'description': updatedDetails['description'],
+        'requested_days': updatedDetails['requested_days'],
+        'leave_type_id': updatedDetails['leave_type_id'].toString(),
+        'employee_id': employeeID.toString(),
+      },
+      fileField: checkFile ? 'attachment' : null,
+      filePath: checkFile ? filePath : null,
+    );
 
     if (response.statusCode == 201) {
       isSaveClick = false;
@@ -706,8 +681,7 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
       getMyAllocationRequest();
     } else {
       isSaveClick = true;
-      var responseBody = await response.stream.bytesToString();
-      var errorJson = jsonDecode(responseBody);
+      var errorJson = jsonDecode(response.body);
       setState(() {
         if (errorJson.containsKey("requested_days")) {
           _errorMessage = errorJson["requested_days"].join(", ");
@@ -1510,17 +1484,14 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
     });
 
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var employeeID = prefs.getInt("employee_id");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
 
     try {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/leave/user-allocation-request/?page=$_myRequestsPage&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await LeaveApi.get(
+        context,
+        'user-allocation-request/?page=$_myRequestsPage&search=$searchText',
+      );
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -1557,16 +1528,14 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
     });
 
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
 
     try {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/leave/allocation-request/?page=$_allRequestsPage&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await LeaveApi.get(
+        context,
+        'allocation-request/?page=$_allRequestsPage&search=$searchText',
+      );
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -1597,13 +1566,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getCurrentLeaveRequest(String recordId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/user-request/$recordId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(
+      context,
+      'user-request/$recordId',
+    );
     if (response.statusCode == 200) {
       setState(() {
         currentRequests = [jsonDecode(response.body)];
@@ -1613,13 +1581,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getCurrentAllLeaveRequest(String recordId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/request/$recordId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(
+      context,
+      'request/$recordId',
+    );
     if (response.statusCode == 200) {
       setState(() {
         currentAllRequests = [jsonDecode(response.body)];
@@ -1630,22 +1597,21 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
   Future<void> createLeaveRequest(Map<String, dynamic> createdDetails,
       checkFile, String fileName, String filePath) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var request = http.MultipartRequest(
-        'POST', Uri.parse('$typedServerUrl/api/leave/allocation-request/'));
-    request.fields['description'] = createdDetails['description'];
-    request.fields['leave_type_id'] =
-        createdDetails['leave_type_id'].toString();
-    request.fields['employee_id'] = createdDetails['employee_id'].toString();
-    request.fields['requested_days'] = createdDetails['requested_days'];
-    if (checkFile) {
-      var attachment =
-          await http.MultipartFile.fromPath('attachment', filePath);
-      request.files.add(attachment);
-    }
-    request.headers['Authorization'] = 'Bearer $token';
-    var response = await request.send();
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.multipart(
+      context,
+      method: 'POST',
+      path: 'allocation-request/',
+      fields: {
+        'description': createdDetails['description'],
+        'leave_type_id': createdDetails['leave_type_id'].toString(),
+        'employee_id': createdDetails['employee_id'].toString(),
+        'requested_days': createdDetails['requested_days'],
+      },
+      fileField: checkFile ? 'attachment' : null,
+      filePath: checkFile ? filePath : null,
+    );
     if (response.statusCode == 201) {
       isSaveClick = false;
       _errorMessage = null;
@@ -1657,8 +1623,7 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
       setState(() {});
     } else {
       isSaveClick = true;
-      var responseBody = await response.stream.bytesToString();
-      var errorJson = jsonDecode(responseBody);
+      var errorJson = jsonDecode(response.body);
 
       setState(() {
         if (errorJson.containsKey("description")) {
@@ -1681,14 +1646,10 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> approveRequest(int approveId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/leave/allocation-approve/$approveId/');
-    var response = await http.put(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response =
+        await LeaveApi.put(context, 'allocation-approve/$approveId/');
 
     if (response.statusCode == 200) {
       setState(() {
@@ -1704,14 +1665,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> deleteMyRequest(int myLeaveId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/leave/user-allocation-request/$myLeaveId/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.delete(
+      context,
+      'user-allocation-request/$myLeaveId/',
+    );
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -1728,14 +1687,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> deleteRequest(int allLeaveId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/leave/allocation-request/$allLeaveId/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.delete(
+      context,
+      'allocation-request/$allLeaveId/',
+    );
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -1752,14 +1709,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> rejectRequest(int rejectId, String description) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/leave/allocation-reject/$rejectId/');
-    var response = await http.put(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.put(
+      context,
+      'allocation-reject/$rejectId/',
+    );
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -1778,15 +1733,12 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getAllPagesAllocationRequest() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/leave/allocation-request?search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(
+      context,
+      'allocation-request?search=$searchText',
+    );
     if (response.statusCode == 200) {
       setState(() {
         myAllPagesRequests = List<Map<String, dynamic>>.from(
@@ -1823,13 +1775,9 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getAllLeaveTypeName() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/leave-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await LeaveApi.get(context, 'leave-type/');
     if (response.statusCode == 200) {
       setState(() {
         leaveType = List<Map<String, dynamic>>.from(
@@ -1844,13 +1792,9 @@ class _LeaveAllocationRequest extends State<LeaveAllocationRequest>
 
   Future<void> getAllEmployeesName() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    final response = await EmployeeApi.get(context, 'employees/');
     if (response.statusCode == 200) {
       setState(() {
         requestsEmployeesName = List<Map<String, dynamic>>.from(

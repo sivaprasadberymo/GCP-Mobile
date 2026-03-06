@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'leave_request.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class LeaveOverview extends StatefulWidget {
   const LeaveOverview({super.key});
@@ -70,14 +70,8 @@ class _LeaveOverview extends State<LeaveOverview>
   }
 
   Future<void> permissionLeaveOverviewChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-perm/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-perm/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveOverviewCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -89,14 +83,8 @@ class _LeaveOverview extends State<LeaveOverview>
   }
 
   Future<void> permissionLeaveTypeChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-type/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveTypeCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -108,14 +96,8 @@ class _LeaveOverview extends State<LeaveOverview>
   }
 
   Future<void> permissionLeaveRequestChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-request/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-request/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveRequestCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -127,14 +109,8 @@ class _LeaveOverview extends State<LeaveOverview>
   }
 
   Future<void> permissionLeaveAssignChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-assign/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-assign/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveAssignCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -155,14 +131,12 @@ class _LeaveOverview extends State<LeaveOverview>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -229,21 +203,21 @@ class _LeaveOverview extends State<LeaveOverview>
     final prefs = await SharedPreferences.getInstance();
     var token = prefs.getString("token");
     var typedServerUrl = prefs.getString("typed_url");
+    if (token == null || typedServerUrl == null) return;
     var now = DateTime.now();
     var formattedDate =
         "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
-    await fetchApprovedRequests(typedServerUrl!, token!, formattedDate, now);
+    await fetchApprovedRequests(typedServerUrl, token, formattedDate, now);
     await fetchAllRequests(typedServerUrl, token);
   }
 
   Future<void> fetchApprovedRequests(String serverUrl, String token,
       String formattedDate, DateTime now) async {
-    var uri = Uri.parse(
-        '$serverUrl/api/leave/request/?from_date=$formattedDate&to_date=$formattedDate&status=approved');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = ApiContext(baseUrl: serverUrl, token: token);
+    final response = await ApiClient.get(
+      context,
+      '/api/leave/request/?from_date=$formattedDate&to_date=$formattedDate&status=approved',
+    );
     if (response.statusCode == 200) {
       setState(() {
         var allRequests = List<Map<String, dynamic>>.from(
@@ -261,11 +235,11 @@ class _LeaveOverview extends State<LeaveOverview>
   }
 
   Future<void> fetchAllRequests(String serverUrl, String token) async {
-    var uri = Uri.parse('$serverUrl/api/leave/request');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = ApiContext(baseUrl: serverUrl, token: token);
+    final response = await ApiClient.get(
+      context,
+      '/api/leave/request',
+    );
 
     if (response.statusCode == 200) {
       setState(() {

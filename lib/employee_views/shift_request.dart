@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class ShiftRequestPage extends StatefulWidget {
   final String selectedEmployerId;
@@ -166,15 +166,10 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   void permissionChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/permission-check/attendance');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/permission-check/attendance',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionCheck = true;
     }
@@ -182,15 +177,12 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
 
   void approveRejectChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/base/shift-request-approve-permission-check/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/base/shift-request-approve-permission-check/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       approveRejectCheck = true;
     }
@@ -222,14 +214,12 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
       arguments = {
@@ -261,15 +251,12 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
 
   Future<void> getEmployees() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-selector?employee_id=$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employee-selector?employee_id=$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       setState(() {
@@ -306,14 +293,10 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
 
   Future<void> getEmployeeDetails() async {
     employeeId = widget.selectedEmployerId;
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         employeeDetails = jsonDecode(response.body);
@@ -322,14 +305,8 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> getRequestingShift() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/employee-shift/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/employee-shift/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         for (var rec in jsonDecode(response.body)) {
@@ -343,16 +320,11 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> rejectShiftRequest(Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     int requestId = updatedDetails['id'];
-    var uri =
-        Uri.parse('$typedServerUrl/api/base/shift-request-cancel/$requestId');
-    var response = await http.post(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/shift-request-cancel/$requestId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -364,16 +336,11 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> approveShiftRequest(Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     int requestId = updatedDetails['id'];
-    var uri =
-        Uri.parse('$typedServerUrl/api/base/shift-request-approve/$requestId');
-    var response = await http.put(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.putFromPrefs(
+      '/api/base/shift-request-approve/$requestId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -385,20 +352,15 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> getShiftRequest() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     employeeId = widget.selectedEmployerId;
     setState(() {
       hasNoRecords = false;
     });
     if (currentPage != 0) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/base/individual-shift-request?employee_id=$employeeId&page=$currentPage&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/individual-shift-request?employee_id=$employeeId&page=$currentPage&search=$searchText',
+      );
+      if (response == null) return;
       if (response.statusCode == 200) {
         setState(() {
           requests.addAll(
@@ -432,12 +394,10 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
       }
     } else {
       currentPage = 1;
-      var uri = Uri.parse(
-          '$typedServerUrl/api/base/shift-requests?employee_id=$employeeId&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/shift-requests?employee_id=$employeeId&search=$searchText',
+      );
+      if (response == null) return;
       if (response.statusCode == 200) {
         setState(() {
           requests.addAll(
@@ -498,16 +458,11 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> getWorkType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/worktypes');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/worktypes');
+    if (response == null) return;
     if (response.statusCode == 200) {
       List<dynamic> workTypesData = jsonDecode(response.body);
+      if (!mounted) return;
       setState(() {
         for (var rec in workTypesData) {
           final workType = rec['work_type'] ?? '';
@@ -606,16 +561,8 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> createShiftRequest(Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/shift-requests/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/shift-requests/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "requested_date": createdDetails['requested_date'],
@@ -624,6 +571,7 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
         "shift_id": createdDetails['shift_id'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       isSaveClick = false;
       _errorMessage = null;
@@ -790,14 +738,10 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> deleteShiftRequest(int requestId) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/shift-requests/$requestId/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.deleteFromPrefs(
+      '/api/base/shift-requests/$requestId/',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -822,18 +766,9 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Future<void> updateShiftRequest(Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String shiftRequestId = updatedDetails['id'].toString();
-    var uri =
-        Uri.parse('$typedServerUrl/api/base/shift-requests/$shiftRequestId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/base/shift-requests/$shiftRequestId/',
       body: jsonEncode({
         "employee_id": updatedDetails['employee_id'],
         "requested_date": updatedDetails['requested_date'],
@@ -842,6 +777,7 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
         "shift_id": updatedDetails['shift_id'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       _errorMessage = null;
@@ -1669,7 +1605,6 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
   }
 
   Widget buildListItem(Map<String, dynamic> record, baseUrl, token) {
-    final image = employeeDetails['employee_profile'] ?? '';
     return GestureDetector(
       onTap: () {
         showDialog(
@@ -3076,10 +3011,6 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bool permissionCheck =
-        ModalRoute.of(context)?.settings.arguments != null
-            ? ModalRoute.of(context)!.settings.arguments as bool
-            : false;
     return Scaffold(
       backgroundColor: Colors.white,
       key: _scaffoldKey,
@@ -3087,6 +3018,10 @@ class _ShiftRequestPageState extends State<ShiftRequestPage> {
         forceMaterialTransparency: true,
         automaticallyImplyLeading: false,
         backgroundColor: Colors.white,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.black),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
         title: const Text('Shift Request',
             style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
         actions: [

@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:multiselect_dropdown_flutter/multiselect_dropdown_flutter.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class AllAssignedLeave extends StatefulWidget {
   const AllAssignedLeave({super.key});
@@ -15,6 +15,7 @@ class AllAssignedLeave extends StatefulWidget {
 }
 
 class _AllAssignedLeave extends State<AllAssignedLeave> {
+  static const int _assignedLeavePageSize = 2000;
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final _controller = NotchBottomBarController(index: -1);
   final List<Widget> bottomBarPages = [];
@@ -40,8 +41,8 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
   int? selectedLeaveId;
   int maxCount = 5;
   bool isLoading = true;
+  late Future<void> _permissionsFuture;
   bool isAction = true;
-  bool _isShimmer = true;
   bool _isShimmerVisible = true;
   bool permissionLeaveTypeCheck = false;
   bool permissionLeaveAssignCheck = false;
@@ -52,133 +53,89 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
   String searchText = '';
   String? selectedLeaveType;
   late String baseUrl = '';
-  late Map<String, dynamic> arguments;
+  Map<String, dynamic>? arguments;
   late String getToken = '';
+  bool _isFetchingEmployees = false;
+  bool _employeesLoaded = false;
+  bool _isFetchingProfileData = false;
+  final Set<String> _expandedLeaveGroups = <String>{};
 
   @override
   void initState() {
     super.initState();
+    _permissionsFuture = checkPermissions();
     leaveType.clear();
-    getLeaveType();
-    getAssignedLeaveType();
-    getLeaveTypes();
-    getEmployees();
-    fetchToken();
-    getBaseUrl();
-    prefetchData();
-    _simulateLoading();
+    _initData();
+    _loadSessionContext();
   }
 
-  Future<void> fetchToken() async {
+  // getAssignedLeaveType depends on assignedTypeItem which is populated by
+  // leave-type data for the Assign dialog. Assigned leave listing itself
+  // should not be filtered by leave type IDs.
+  Future<void> _initData() async {
+    await Future.wait([
+      _fetchLeaveTypes(),
+      getAssignedLeaveType(),
+    ]);
+  }
+
+  // Merged replacement for getLeaveType() + getLeaveTypes() — both previously
+  // called GET /api/leave/leave-type/ independently.
+  Future<void> _fetchLeaveTypes() async {
+    final response = await ApiClient.getFromPrefs('/api/leave/leave-type/');
+    if (response == null || response.statusCode != 200) return;
+    final results = jsonDecode(response.body)['results'] as List? ?? [];
+    setState(() {
+      for (var type in results) {
+        assignedTypeItem.add(type['id']);
+        leaveItems.add(type['name']);
+        leaveItemsId.add(type['id']);
+      }
+      allLeaveList = List<Map<String, dynamic>>.from(results);
+    });
+  }
+
+  Future<void> _loadSessionContext() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
+    final token = prefs.getString("token");
+    final typedServerUrl = prefs.getString("typed_url");
+    if (!mounted) return;
     setState(() {
       getToken = token ?? '';
+      baseUrl = typedServerUrl ?? '';
     });
   }
 
   Future<void> checkPermissions() async {
-    await permissionLeaveOverviewChecks();
-    await permissionLeaveTypeChecks();
-    await permissionLeaveRequestChecks();
-    await permissionLeaveAssignChecks();
-  }
+    final results = await Future.wait([
+      ApiClient.getFromPrefs('/api/leave/check-perm/'),
+      ApiClient.getFromPrefs('/api/leave/check-type/'),
+      ApiClient.getFromPrefs('/api/leave/check-request/'),
+      ApiClient.getFromPrefs('/api/leave/check-assign/'),
+    ]);
+    if (!mounted) return;
 
-  Future<void> _simulateLoading() async {
-    await Future.delayed(const Duration(seconds: 20));
     setState(() {
-      _isShimmer = false;
+      permissionLeaveOverviewCheck = results[0]?.statusCode == 200;
+      permissionLeaveTypeCheck = results[1]?.statusCode == 200;
+      permissionLeaveRequestCheck = results[2]?.statusCode == 200;
+      permissionLeaveAssignCheck = results[3]?.statusCode == 200;
+      permissionMyLeaveRequestCheck = true;
+      permissionLeaveAllocationCheck = true;
     });
   }
 
-  Future<void> permissionLeaveOverviewChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-perm/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      permissionLeaveOverviewCheck = true;
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    } else {
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    }
-  }
-
-  Future<void> permissionLeaveTypeChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      permissionLeaveTypeCheck = true;
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    } else {
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    }
-  }
-
-  Future<void> permissionLeaveRequestChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-request/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      permissionLeaveRequestCheck = true;
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    } else {
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    }
-  }
-
-  Future<void> permissionLeaveAssignChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-assign/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      permissionLeaveAssignCheck = true;
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    } else {
-      permissionMyLeaveRequestCheck = true;
-      permissionLeaveAllocationCheck = true;
-    }
-  }
-
-  void prefetchData() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-
-    if (response.statusCode == 200) {
+  Future<void> prefetchData() async {
+    if (_isFetchingProfileData || arguments != null) return;
+    _isFetchingProfileData = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var employeeId = prefs.getInt("employee_id");
+      final response = await ApiClient.getFromPrefs(
+        '/api/employee/employees/$employeeId',
+        prefs: prefs,
+      );
+      if (response == null || response.statusCode != 200) return;
       final responseData = jsonDecode(response.body);
       arguments = {
         'employee_id': responseData['id'],
@@ -204,67 +161,64 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
         'employee_bank_details_id': responseData['employee_bank_details_id'],
         'employee_profile': responseData['employee_profile']
       };
+    } finally {
+      _isFetchingProfileData = false;
     }
   }
 
-  Future<void> getBaseUrl() async {
-    final prefs = await SharedPreferences.getInstance();
-    var typedServerUrl = prefs.getString("typed_url");
-    setState(() {
-      baseUrl = typedServerUrl ?? '';
-    });
-  }
-
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    if (_isFetchingEmployees || _employeesLoaded) return;
+    _isFetchingEmployees = true;
+    try {
+      employeeItems.clear();
+      employeeItemsId.clear();
+      final localEmployeeItems = [];
+      final localEmployeeItemIds = [];
+      final List<Map<String, dynamic>> localEmployeeList = [];
 
-    employeeItems.clear();
-    employeeItemsId.clear();
-    allEmployeeList = [];
+      for (var page = 1;; page++) {
+        final response = await ApiClient.getFromPrefs(
+          '/api/employee/employee-selector/?page=$page',
+        );
+        if (response == null) break;
 
-    for (var page = 1;; page++) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final results = (data['results'] as List?) ?? [];
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final results = data['results'];
+          if (results.isEmpty) break;
 
-        // ✅ Stop the loop if no more data
-        if (results.isEmpty) break;
-
-        setState(() {
           for (var employee in results) {
-            String fullName =
+            final fullName =
                 "${employee['employee_first_name'] ?? ''} ${employee['employee_last_name'] ?? ''}"
                     .trim();
-            employeeItems.add(fullName);
-            employeeItemsId.add(employee['id']);
+            localEmployeeItems.add(fullName);
+            localEmployeeItemIds.add(employee['id']);
           }
-          allEmployeeList.addAll(List<Map<String, dynamic>>.from(results));
-        });
-      } else {
-        print('Error fetching employees: ${response.statusCode}');
-        break;
+          localEmployeeList.addAll(List<Map<String, dynamic>>.from(results));
+
+          // Stop when API signals no next page instead of looping until a 404
+          if (data['next'] == null) break;
+        } else {
+          break;
+        }
       }
+
+      if (!mounted) return;
+      setState(() {
+        employeeItems = localEmployeeItems;
+        employeeItemsId = localEmployeeItemIds;
+        allEmployeeList = localEmployeeList;
+      });
+      _employeesLoaded = true;
+    } finally {
+      _isFetchingEmployees = false;
     }
   }
 
   Future<void> getLeaveTypes() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/leave-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/leave-type/');
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       setState(() {
@@ -325,14 +279,8 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
   }
 
   Future<void> getLeaveType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/leave-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/leave-type/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         var assignedType = jsonDecode(response.body)['results'];
@@ -535,11 +483,7 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
 
   Future<void> createAssignedLeaveType(
       selectedEmployeeIds, selectedLeaveIds) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     for (var leave in selectedLeaveIds) {
-      var uri = Uri.parse('$typedServerUrl/api/leave/assign-leave/');
       for (var allLeave in allLeaveList) {
         if (allLeave['name'] == leave) {
           var leaveId = allLeave['id'];
@@ -548,33 +492,34 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
             "leave_type_ids": [leaveId],
           });
 
-          var response = await http.post(uri,
-              headers: {
-                "Content-Type": "application/json",
-                "Authorization": "Bearer $token",
-              },
-              body: body);
+          await ApiClient.postFromPrefs(
+            '/api/leave/assign-leave/?leave_type_id=$leaveId',
+            body: body,
+          );
         }
       }
     }
   }
 
   Future<void> getAssignedLeaveType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     int page = 1;
     bool hasMoreData = true;
 
     List<Map<String, dynamic>> allLeaveTypes = [];
 
     while (hasMoreData) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/leave/assign-leave/?leave_type_id=$assignedTypeItem&page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/leave/assign-leave/?page=$page&page_size=$_assignedLeavePageSize&limit=$_assignedLeavePageSize',
+      );
+      if (response == null) {
+        // Network error — stop shimmer so screen doesn't hang
+        if (!mounted) return;
+        setState(() {
+          _isShimmerVisible = false;
+          isLoading = false;
+        });
+        return;
+      }
       if (response.statusCode == 200) {
         final responseData = jsonDecode(response.body);
         List<dynamic> results = responseData['results'];
@@ -588,17 +533,33 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
           hasMoreData = false;
         }
 
-        setState(() {
-          leaveType = allLeaveTypes;
-          isLoading = false;
-        });
+        // Stream in pages so users can see additional leave groups while
+        // remaining pages are still loading.
+        if (mounted) {
+          setState(() {
+            leaveType = List<Map<String, dynamic>>.from(allLeaveTypes);
+            isLoading = false;
+            _isShimmerVisible = false;
+          });
+        }
+
+        if (responseData['next'] == null) break;
       } else {
+        if (!mounted) return;
         setState(() {
           _isShimmerVisible = false;
+          isLoading = false;
           hasMoreData = false;
         });
       }
     }
+
+    if (!mounted) return;
+    setState(() {
+      leaveType = allLeaveTypes;
+      isLoading = false;
+      _isShimmerVisible = false;
+    });
   }
 
   List<Map<String, dynamic>> filterRecords(String searchText) {
@@ -647,7 +608,9 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
           Padding(
             padding: const EdgeInsets.all(12.0),
             child: ElevatedButton(
-              onPressed: () {
+              onPressed: () async {
+                await getEmployees();
+                if (!context.mounted) return;
                 isAction = false;
                 _showCreateDialog(context);
               },
@@ -676,7 +639,7 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
           : _buildAllAssignedLeaveWidget(),
       drawer: Drawer(
         child: FutureBuilder<void>(
-          future: checkPermissions(),
+          future: _permissionsFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return ListView(
@@ -833,6 +796,8 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
                     Navigator.pushNamed(context, '/employee_checkin_checkout');
                     break;
                   case 2:
+                    await prefetchData();
+                    if (!context.mounted || arguments == null) return;
                     Navigator.pushNamed(context, '/employees_form',
                         arguments: arguments);
                     break;
@@ -976,10 +941,19 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
     Map<String, List<Map<String, dynamic>>> leaveGroups = {};
     for (var record in filteredLeaveType) {
       final leaveName = record['leave_type_id']['name'] ?? 'Unnamed Leave Type';
-      final leaveIcon =
-          record['leave_type_id']['icon'] ?? Icons.calendar_month_outlined;
       leaveGroups.putIfAbsent(leaveName, () => []).add(record);
     }
+    final sortedLeaveGroups = leaveGroups.entries.toList()
+      ..sort((a, b) {
+        final aIsAnnual = a.key.toLowerCase().contains('annual');
+        final bIsAnnual = b.key.toLowerCase().contains('annual');
+        if (aIsAnnual != bIsAnnual) {
+          return aIsAnnual ? 1 : -1; // keep annual-type groups at the end
+        }
+        final byCount = a.value.length.compareTo(b.value.length);
+        if (byCount != 0) return byCount; // smaller groups first
+        return a.key.toLowerCase().compareTo(b.key.toLowerCase());
+      });
 
     return Stack(
       children: [
@@ -987,7 +961,7 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
           padding: const EdgeInsets.all(8.0),
           child: SingleChildScrollView(
             child: Column(
-              children: leaveGroups.entries.map((entry) {
+              children: sortedLeaveGroups.map((entry) {
                 final leaveName = entry.key;
                 final leaveRecords = entry.value;
                 return Theme(
@@ -1000,31 +974,44 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
                     padding: const EdgeInsets.symmetric(vertical: 10.0),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(8.0),
-                      child: _isShimmerVisible
-                          ? Shimmer.fromColors(
-                              baseColor: Colors.grey[300]!,
-                              highlightColor: Colors.grey[100]!,
-                              period: const Duration(seconds: 30),
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(4.0),
-                                  border: Border.all(color: Colors.grey),
-                                  color: Colors.white,
-                                ),
-                                child: const TextField(
-                                  decoration: InputDecoration(
-                                    hintText: 'Search',
-                                    border: InputBorder.none,
-                                    prefixIcon: Icon(Icons.search),
-                                    contentPadding: EdgeInsets.symmetric(
-                                        vertical: 12.0, horizontal: 4.0),
-                                  ),
-                                ),
-                              ),
-                            )
-                          : ExpansionTile(
+                                child: _isShimmerVisible
+                                    ? Shimmer.fromColors(
+                                        baseColor: Colors.grey[300]!,
+                                        highlightColor: Colors.grey[100]!,
+                                        period: const Duration(seconds: 30),
+                                        child: Container(
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(4.0),
+                                            border:
+                                                Border.all(color: Colors.grey),
+                                            color: Colors.white,
+                                          ),
+                                          child: const TextField(
+                                            decoration: InputDecoration(
+                                              hintText: 'Search',
+                                              border: InputBorder.none,
+                                              prefixIcon: Icon(Icons.search),
+                                              contentPadding:
+                                                  EdgeInsets.symmetric(
+                                                      vertical: 12.0,
+                                                      horizontal: 4.0),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : ExpansionTile(
                               collapsedBackgroundColor: Colors.red.shade50,
                               backgroundColor: Colors.red.shade100,
+                              onExpansionChanged: (isExpanded) {
+                                setState(() {
+                                  if (isExpanded) {
+                                    _expandedLeaveGroups.add(leaveName);
+                                  } else {
+                                    _expandedLeaveGroups.remove(leaveName);
+                                  }
+                                });
+                              },
                               title: Row(
                                 children: [
                                   Container(
@@ -1103,15 +1090,15 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
                                 ],
                               ),
                               children: [
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxHeight: 200.0,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: leaveRecords.map((record) {
+                                if (_expandedLeaveGroups.contains(leaveName))
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxHeight: 200.0,
+                                    ),
+                                    child: ListView.builder(
+                                      itemCount: leaveRecords.length,
+                                      itemBuilder: (context, index) {
+                                        final record = leaveRecords[index];
                                         final fullName =
                                             record['employee_id']['full_name'];
                                         final profile = record['employee_id']
@@ -1179,10 +1166,9 @@ class _AllAssignedLeave extends State<AllAssignedLeave> {
                                             tileColor: Colors.white,
                                           ),
                                         );
-                                      }).toList(),
+                                      },
                                     ),
                                   ),
-                                ),
                               ],
                             ),
                     ),

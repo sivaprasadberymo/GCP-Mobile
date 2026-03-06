@@ -4,7 +4,6 @@ import 'package:Greaterchange/employee_views/rotating_shift.dart';
 import 'package:Greaterchange/employee_views/rotating_work_type.dart';
 import 'package:Greaterchange/employee_views/shift_request.dart';
 import 'package:Greaterchange/employee_views/work_type_request.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
@@ -12,6 +11,8 @@ import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../api/api_client.dart';
+import '../api/employee_api.dart';
 
 class EmployeeFormPage extends StatefulWidget {
   const EmployeeFormPage({Key? key}) : super(key: key);
@@ -21,7 +22,7 @@ class EmployeeFormPage extends StatefulWidget {
 }
 
 class _EmployeeFormPageState extends State<EmployeeFormPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   TextEditingController employeeNameController = TextEditingController();
   TextEditingController badgeController = TextEditingController();
   TextEditingController workEmailController = TextEditingController();
@@ -105,7 +106,6 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   NotchBottomBarController _controller = NotchBottomBarController(index: -1);
   int maxCount = 5;
   int? employeeId;
-  late TabController _tabController;
   late Map<String, dynamic> arguments;
   late String baseUrl = '';
   List<String> shiftDetails = [];
@@ -157,33 +157,73 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   bool checkFile = false;
   bool isLoadingImage = false;
   XFile? pickedFile;
+  late TabController _tabController;
+  int _tabCount = 1;
+  bool _showWorkTypeAndShiftTab = false;
+  bool _workTypeTabLoaded = false;
+  bool _editDataLoaded = false;
+  bool _routeProfileHydrated = false;
   late String getToken = '';
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    prefetchData();
+    _tabController = TabController(length: _tabCount, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _updateTabController();
       getEmployeeDetails();
       getBaseUrl();
-      getWorkTypeRequest();
-      getRotatingWorkTypeRequest();
-      getShiftRequest();
-      getRotatingShiftRequest();
       _loadEmployeeData();
-      getEmployees();
-      getWorkType();
-      getRotatingWorkType();
-      getRotatingShift();
-      getRequestingShift();
-      getEmployeeJobPosition();
-      getEmployeeJobDepartment();
-      getReportingManager();
-      getCompanies();
-      getEmployeeType();
-      _simulateLoading();
       fetchToken();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_routeProfileHydrated) return;
+    _routeProfileHydrated = true;
+    _hydrateFromRouteArgs();
+  }
+
+  void _hydrateFromRouteArgs() {
+    final args =
+        ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
+    if (args == null) return;
+
+    final routeEmployeeId = args['employee_id'];
+    if (routeEmployeeId == null) return;
+
+    final routeName = (args['employee_name'] ?? '').toString().trim();
+    final nameParts = routeName.split(RegExp(r'\s+'));
+    final firstName = nameParts.isNotEmpty ? nameParts.first : '';
+    final lastName = nameParts.length > 1 ? nameParts.sublist(1).join(' ') : '';
+
+    setState(() {
+      employeeDetails = {
+        'id': routeEmployeeId,
+        'employee_first_name': firstName,
+        'employee_last_name': lastName,
+        'badge_id': args['badge_id'] ?? '',
+        'email': args['email'] ?? '',
+        'phone': args['phone'] ?? '',
+        'dob': args['date_of_birth'] ?? '',
+        'gender': args['gender'] ?? '',
+        'address': args['address'] ?? '',
+        'country': args['country'] ?? '',
+        'state': args['state'] ?? '',
+        'city': args['city'] ?? '',
+        'qualification': args['qualification'] ?? '',
+        'experience': args['experience'] ?? '',
+        'marital_status': args['marital_status'] ?? '',
+        'children': args['children'] ?? '',
+        'emergency_contact': args['emergency_contact'] ?? '',
+        'emergency_contact_name': args['emergency_contact_name'] ?? '',
+        'employee_work_info_id': args['employee_work_info_id'] ?? '',
+        'employee_bank_details_id': args['employee_bank_details_id'] ?? '',
+        'employee_profile': args['employee_profile'] ?? '',
+      };
+      isLoading = false;
     });
   }
 
@@ -196,8 +236,46 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> _simulateLoading() async {
-    await Future.delayed(const Duration(seconds: 2));
     setState(() {});
+  }
+
+  void _updateTabController() {
+    final args =
+        ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
+    bool permissionCheck = args?['permission_check'] ?? false;
+    bool showTab = permissionCheck ||
+        (employeeDetails['id'] != null && employeeDetails['id'] == employeeId);
+    int newLength = showTab ? 2 : 1;
+    if (_tabCount == newLength) return;
+    final old = _tabController;
+    // Create the new controller BEFORE setState so it's ready for the rebuild
+    _tabController = TabController(length: newLength, vsync: this);
+    _tabController.addListener(_onTabChanged);
+    setState(() {
+      _tabCount = newLength;
+      _showWorkTypeAndShiftTab = showTab;
+    });
+    // Dispose the old controller AFTER the rebuild so it's no longer mounted
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.dispose();
+    });
+  }
+
+  void _onTabChanged() {
+    if (_tabController.index == 1 && !_workTypeTabLoaded) {
+      _workTypeTabLoaded = true;
+      getWorkTypeRequest();
+      getRotatingWorkTypeRequest();
+      getShiftRequest();
+      getRotatingShiftRequest();
+    }
+  }
+
+  @override
+  void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadEmployeeData() async {
@@ -227,14 +305,12 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -266,16 +342,19 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeDetails() async {
-    final args = ModalRoute.of(context)!.settings.arguments as Map;
-    empId = args['employee_id'].toString();
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$empId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final routeArgs = ModalRoute.of(context)?.settings.arguments as Map?;
+    if (routeArgs != null && routeArgs['employee_id'] != null) {
+      empId = routeArgs['employee_id'].toString();
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      final fallbackEmployeeId = prefs.getInt("employee_id");
+      if (fallbackEmployeeId == null) return;
+      empId = fallbackEmployeeId.toString();
+    }
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$empId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         employeeDetails = jsonDecode(response.body);
@@ -283,6 +362,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         getEmployeeBankInformation();
         _loadEmployeeData().then((_) {
           initializeController();
+          _updateTabController();
         });
         setState(() {
           isLoading = false;
@@ -295,22 +375,14 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
     final args = ModalRoute.of(context)!.settings.arguments as Map;
     empId = args['employee_id'].toString();
 
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     List<dynamic> allResults = [];
     int totalCount = 0;
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-        '$typedServerUrl/api/base/worktype-requests?employee_id=$empId&page=$page',
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/worktype-requests?employee_id=$empId&page=$page',
       );
-
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -337,22 +409,14 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
     final args = ModalRoute.of(context)!.settings.arguments as Map;
     empId = args['employee_id'].toString();
 
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     List<dynamic> allResults = [];
     int totalCount = 0;
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-        '$typedServerUrl/api/base/rotating-worktype-assigns/?employee_id=$empId&page=$page',
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/rotating-worktype-assigns/?employee_id=$empId&page=$page',
       );
-
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -379,22 +443,14 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
     final args = ModalRoute.of(context)!.settings.arguments as Map;
     empId = args['employee_id'].toString();
 
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     List<dynamic> allResults = [];
     int totalCount = 0;
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-        '$typedServerUrl/api/base/shift-requests/?employee_id=$empId&page=$page',
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/shift-requests/?employee_id=$empId&page=$page',
       );
-
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -421,22 +477,14 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
     final args = ModalRoute.of(context)!.settings.arguments as Map;
     empId = args['employee_id'].toString();
 
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     List<dynamic> allResults = [];
     int totalCount = 0;
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-        '$typedServerUrl/api/base/rotating-shift-assigns/?employee_id=$empId&page=$page',
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/rotating-shift-assigns/?employee_id=$empId&page=$page',
       );
-
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -460,16 +508,11 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeWorkInformation() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     employeeWorkInfoId = employeeDetails['employee_work_info_id'];
-    var uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-work-information/$employeeWorkInfoId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employee-work-information/$employeeWorkInfoId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         employeeWorkInfoRecord = jsonDecode(response.body);
@@ -479,16 +522,10 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeJobRole() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     for (var page = 1;; page++) {
-      var uri = Uri.parse('$typedServerUrl/api/base/job-roles/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response =
+          await ApiClient.getFromPrefs('/api/base/job-roles/?page=$page');
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -521,16 +558,10 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeJobPosition() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     for (var page = 1;; page++) {
-      var uri = Uri.parse('$typedServerUrl/api/base/job-positions/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response =
+          await ApiClient.getFromPrefs('/api/base/job-positions/?page=$page');
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -556,16 +587,10 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getReportingManager() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     for (var page = 1;; page++) {
-      var uri = Uri.parse('$typedServerUrl/api/employee/employees/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response =
+          await ApiClient.getFromPrefs('/api/employee/employees?page=$page');
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -589,14 +614,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employee-type');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/employee/employee-type');
+    if (response == null) return;
     if (response.statusCode == 200) {
       for (var type in jsonDecode(response.body)) {
         String employeeTypeName = "${type['employee_type']}";
@@ -608,16 +627,10 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getCompanies() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     for (var page = 1;; page++) {
-      var uri = Uri.parse('$typedServerUrl/api/base/companies/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response =
+          await ApiClient.getFromPrefs('/api/base/companies/?page=$page');
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -641,16 +654,10 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeJobDepartment() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     for (var page = 1;; page++) {
-      var uri = Uri.parse('$typedServerUrl/api/base/departments/?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response =
+          await ApiClient.getFromPrefs('/api/base/departments/?page=$page');
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -674,16 +681,12 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployeeBankInformation() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     employeeBankDetailsId = employeeDetails['employee_bank_details_id'];
-    var uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-bank-details/$employeeBankDetailsId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    if (employeeBankDetailsId == null) return;
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employee-bank-details/$employeeBankDetailsId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         employeeBankRecord = jsonDecode(response.body);
@@ -697,53 +700,35 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employee-selector?page=1',
+    );
+    if (response == null) return;
 
-    for (var page = 1;; page++) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+    if (response.statusCode == 200) {
+      var responseBody = jsonDecode(response.body);
+      var results = responseBody['results'];
+      if (results == null || results.isEmpty) return;
 
-      if (response.statusCode == 200) {
-        var responseBody = jsonDecode(response.body);
-        var results = responseBody['results'];
-
-        if (results == null || results.isEmpty) {
-          break; // ✅ Stop if no more employees
+      setState(() {
+        for (var employee in results) {
+          final firstName = employee['employee_first_name'] ?? '';
+          final lastName = employee['employee_last_name'] ?? '';
+          final fullName = (firstName.isEmpty ? '' : firstName) +
+              (lastName.isEmpty ? '' : ' $lastName');
+          String employeeId = "${employee['id']}";
+          employeeItems.add(fullName);
+          employeeIdMap[fullName] = employeeId;
         }
-
-        setState(() {
-          for (var employee in results) {
-            final firstName = employee['employee_first_name'] ?? '';
-            final lastName = employee['employee_last_name'] ?? '';
-            final fullName = (firstName.isEmpty ? '' : firstName) +
-                (lastName.isEmpty ? '' : ' $lastName');
-            String employeeId = "${employee['id']}";
-            employeeItems.add(fullName);
-            employeeIdMap[fullName] = employeeId;
-          }
-        });
-      } else {
-        print('Failed to fetch employees: ${response.statusCode}');
-        break; // ✅ Prevent infinite looping on error
-      }
+      });
+    } else {
+      print('Failed to fetch employees: ${response.statusCode}');
     }
   }
 
   Future<void> getWorkType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/worktypes');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/worktypes');
+    if (response == null) return;
     if (response.statusCode == 200) {
       List<dynamic> workTypesData = jsonDecode(response.body);
       setState(() {
@@ -758,14 +743,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getRotatingWorkType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-worktypes');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/rotating-worktypes');
+    if (response == null) return;
     if (response.statusCode == 200) {
       List<dynamic> responseBody = jsonDecode(response.body);
       setState(() {
@@ -780,14 +759,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getRotatingShift() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-shifts/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/rotating-shifts/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       List<dynamic> responseBody = jsonDecode(response.body);
       setState(() {
@@ -802,14 +775,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> getRequestingShift() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/employee-shift/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/employee-shift/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         for (var rec in jsonDecode(response.body)) {
@@ -824,17 +791,9 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> updateEmployeePersonalDetails(
       Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String employeeId = updatedDetails['id'].toString();
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/employee/employees/$employeeId/',
       body: jsonEncode({
         "badge_id": updatedDetails['badge_id'],
         "employee_first_name": updatedDetails['employee_first_name'],
@@ -858,6 +817,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "children": updatedDetails['children'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       _errorMessage = null;
       getEmployeeDetails();
@@ -894,21 +854,19 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> updateEmployeeImage(Map<String, dynamic> updatedDetails,
       checkFile, String fileName, String filePath) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String employeeId = updatedDetails['id'].toString();
 
-    var request = http.MultipartRequest('PUT',
-        Uri.parse('$typedServerUrl/api/employee/employees/$employeeId/'));
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
 
-    if (checkFile) {
-      var attachment =
-          await http.MultipartFile.fromPath('employee_profile', filePath);
-      request.files.add(attachment);
-    }
-    request.headers['Authorization'] = 'Bearer $token';
-    var response = await request.send();
+    final response = await EmployeeApi.multipart(
+      context,
+      method: 'PUT',
+      path: 'employees/$employeeId/',
+      fields: const {},
+      fileField: checkFile ? 'employee_profile' : null,
+      filePath: checkFile ? filePath : null,
+    );
     if (response.statusCode == 200) {
       _errorMessage = null;
       getEmployeeDetails();
@@ -917,8 +875,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         isLoadingImage = false;
       });
     } else {
-      var responseBody = await response.stream.bytesToString();
-      var errorJson = jsonDecode(responseBody);
+      var errorJson = jsonDecode(response.body);
       if (errorJson.containsKey('non_field_errors')) {
         _errorMessage = errorJson['non_field_errors'].join('\n');
         setState(() {});
@@ -929,18 +886,9 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> updateEmployeeWorkInfoDetails(
       Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String employeeWorkId = updatedDetails['id'].toString();
-    var uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-work-information/$employeeWorkId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/employee/employee-work-information/$employeeWorkId/',
       body: jsonEncode({
         "department_id": updatedDetails['department_id'],
         "job_position_id": updatedDetails['job_position_id'],
@@ -958,6 +906,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "employee_type_id": updatedDetails['employee_type_id'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       _errorMessage = null;
       getEmployeeWorkInformation();
@@ -1016,14 +965,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> updateEmployeeBankInfoDetails(
       Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String employeeBankId = updatedDetails['id']?.toString() ?? '';
-    var headers = {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    };
     var body = jsonEncode({
       "employee_id": employeeDetails['id'],
       "bank_name": updatedDetails['bank_name'],
@@ -1034,16 +976,16 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
       "city": updatedDetails['city'],
       "any_other_code2": updatedDetails['bank_two_code'],
     });
-    http.Response response;
-    if (employeeBankId.isEmpty) {
-      var uri =
-          Uri.parse('$typedServerUrl/api/employee/employee-bank-details/');
-      response = await http.post(uri, headers: headers, body: body);
-    } else {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-bank-details/$employeeBankId/');
-      response = await http.put(uri, headers: headers, body: body);
-    }
+    final response = employeeBankId.isEmpty
+        ? await ApiClient.postFromPrefs(
+            '/api/employee/employee-bank-details/',
+            body: body,
+          )
+        : await ApiClient.putFromPrefs(
+            '/api/employee/employee-bank-details/$employeeBankId/',
+            body: body,
+          );
+    if (response == null) return;
     if (response.statusCode == 201) {
       _errorMessage = null;
       getEmployeeDetails();
@@ -1063,16 +1005,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> createWorkTypeRequest(
       Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/worktype-requests/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/worktype-requests/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "requested_date": createdDetails['requested_date'],
@@ -1081,6 +1015,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "work_type_id": createdDetails['work_type_id'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       _errorMessage = null;
       getWorkTypeRequest();
@@ -1117,16 +1052,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> createRotatingWorkTypeRequest(
       Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-worktype-assigns/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/rotating-worktype-assigns/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "rotating_work_type_id": createdDetails['rotate_work_type_id'],
@@ -1135,6 +1062,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "rotate_after_day": createdDetails['rotate_after_day'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       _errorMessage = null;
       getRotatingWorkTypeRequest();
@@ -1170,16 +1098,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Future<void> createShiftRequest(Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/shift-requests/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/shift-requests/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "requested_date": createdDetails['requested_date'],
@@ -1188,6 +1108,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "shift_id": createdDetails['shift_id'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       _errorMessage = null;
       getShiftRequest();
@@ -1224,16 +1145,8 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
 
   Future<void> createRotatingShiftRequest(
       Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-shift-assigns/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/rotating-shift-assigns/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "rotating_shift_id": createdDetails['rotating_shift_id'],
@@ -1242,6 +1155,7 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
         "rotate_after_day": createdDetails['rotate_after_day'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       _errorMessage = null;
       getRotatingShiftRequest();
@@ -3458,8 +3372,24 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
     );
   }
 
+  void _loadEditData() {
+    if (_editDataLoaded) return;
+    _editDataLoaded = true;
+    getEmployees();
+    getWorkType();
+    getRotatingWorkType();
+    getRotatingShift();
+    getRequestingShift();
+    getEmployeeJobPosition();
+    getEmployeeJobDepartment();
+    getReportingManager();
+    getCompanies();
+    getEmployeeType();
+  }
+
   void _showEditOptions(BuildContext context, employeeDetails, firstName,
       employeeWorkInfoRecord, employeeBankRecord) {
+    _loadEditData();
     List<PopupMenuEntry<String>> menuItems = [
       const PopupMenuItem(
         value: 'personal',
@@ -3546,26 +3476,12 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
                     firstName, employeeWorkInfoRecord, employeeBankRecord),
               ),
             ),
-          Visibility(
-            visible: employeeDetails['id'] != null &&
-                employeeDetails['id'] == employeeId,
-            child: IconButton(
-              icon: const Icon(Icons.logout),
-              color: Colors.white,
-              onPressed: () async {
-                await clearToken();
-                Navigator.pushNamed(context, '/login');
-              },
-            ),
-          ),
+          // Logout is handled by the main HomePage app bar.
         ],
       ),
       body: Stack(
         children: [
-          Center(
-              child: isLoading
-                  ? _buildLoadingWidget()
-                  : _buildEmployeeDetailsWidget(getToken)),
+          Center(child: _buildEmployeeDetailsWidget(getToken)),
         ],
       ),
       bottomNavigationBar: (bottomBarPages.length <= maxCount)
@@ -3615,24 +3531,17 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
                 ),
               ],
 
-              onTap: (index) async {
+              onTap: (index) {
                 switch (index) {
                   case 0:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(context, '/home');
-                    });
+                    Navigator.pushNamed(context, '/home');
                     break;
                   case 1:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(
-                          context, '/employee_checkin_checkout');
-                    });
+                    Navigator.pushNamed(context, '/employee_checkin_checkout');
                     break;
                   case 2:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(context, '/employees_form',
-                          arguments: arguments);
-                    });
+                    Navigator.pushNamed(context, '/employees_form',
+                        arguments: arguments);
                     break;
                 }
               },
@@ -3771,11 +3680,6 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Widget _buildLoadingWidget() {
-    final args =
-        ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
-    bool permissionCheck = args?['permission_check'] ?? false;
-    bool showWorkTypeAndShiftTab = permissionCheck ||
-        (employeeDetails['id'] != null && employeeDetails['id'] == employeeId);
     return ListView(
       physics: const NeverScrollableScrollPhysics(),
       children: [
@@ -4109,40 +4013,49 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
                           child: SingleChildScrollView(
                             child: Column(
                               children: [
-                                TabBar(
-                                  isScrollable: true,
-                                  controller: _tabController,
-                                  indicatorColor: const Color(0xFF6B57F0),
-                                  labelColor: const Color(0xFF6B57F0),
-                                  unselectedLabelColor: Colors.grey,
-                                  labelStyle: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 17,
-                                  ),
-                                  tabs: [
-                                    const Tab(text: 'About'),
-                                    if (showWorkTypeAndShiftTab)
-                                      const Tab(text: 'Work Type & Shift'),
-                                  ],
-                                ),
-                                SizedBox(
-                                  height:
-                                      MediaQuery.of(context).size.height * 0.5,
-                                  child: TabBarView(
-                                    controller: _tabController,
-                                    children: [
-                                      Shimmer.fromColors(
-                                        baseColor: Colors.grey[300]!,
-                                        highlightColor: Colors.grey[100]!,
-                                        child: buildTabContentAbout(
-                                          context,
-                                          employeeDetails,
-                                          employeeWorkInfoRecord,
-                                          employeeBankRecord,
-                                        ),
+                                Column(
+                                  children: [
+                                    TabBar(
+                                      isScrollable: true,
+                                      controller: _tabController,
+                                      indicatorColor:
+                                          const Color(0xFF6B57F0),
+                                      labelColor: const Color(0xFF6B57F0),
+                                      unselectedLabelColor: Colors.grey,
+                                      labelStyle: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 17,
                                       ),
-                                    ],
-                                  ),
+                                      tabs: [
+                                        const Tab(text: 'About'),
+                                        if (_showWorkTypeAndShiftTab)
+                                          const Tab(text: 'Work Type & Shift'),
+                                      ],
+                                    ),
+                                    SizedBox(
+                                      height:
+                                          MediaQuery.of(context).size.height *
+                                              0.5,
+                                      child: TabBarView(
+                                        controller: _tabController,
+                                        children: [
+                                          Shimmer.fromColors(
+                                            baseColor: Colors.grey[300]!,
+                                            highlightColor:
+                                                Colors.grey[100]!,
+                                            child: buildTabContentAbout(
+                                              context,
+                                              employeeDetails,
+                                              employeeWorkInfoRecord,
+                                              employeeBankRecord,
+                                            ),
+                                          ),
+                                          if (_showWorkTypeAndShiftTab)
+                                            const SizedBox.shrink(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -4161,11 +4074,6 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
   }
 
   Widget _buildEmployeeDetailsWidget(token) {
-    final args =
-        ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
-    bool permissionCheck = args?['permission_check'] ?? false;
-    bool showWorkTypeAndShiftTab = permissionCheck ||
-        (employeeDetails['id'] != null && employeeDetails['id'] == employeeId);
     return Scrollbar(
       controller: _vertical,
       child: ListView(
@@ -4542,53 +4450,60 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
                             padding: const EdgeInsets.all(8.0),
                             child: Column(
                               children: [
-                                TabBar(
-                                  isScrollable: true,
-                                  controller: _tabController,
-                                  labelColor: const Color(0xFF6B57F0),
-                                  indicatorColor: const Color(0xFF6B57F0),
-                                  unselectedLabelColor: Colors.grey,
-                                  labelStyle: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 17,
-                                  ),
-                                  tabs: [
-                                    const Tab(text: 'About'),
-                                    if (showWorkTypeAndShiftTab)
-                                      const Tab(text: 'Work Type & Shift'),
+                                Column(
+                                  children: [
+                                    TabBar(
+                                      isScrollable: true,
+                                      controller: _tabController,
+                                      labelColor: const Color(0xFF6B57F0),
+                                      indicatorColor:
+                                          const Color(0xFF6B57F0),
+                                      unselectedLabelColor: Colors.grey,
+                                      labelStyle: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 17,
+                                      ),
+                                      tabs: [
+                                        const Tab(text: 'About'),
+                                        if (_showWorkTypeAndShiftTab)
+                                          const Tab(text: 'Work Type & Shift'),
+                                      ],
+                                    ),
+                                    SizedBox(
+                                      height:
+                                          MediaQuery.of(context).size.height *
+                                              0.46,
+                                      child: TabBarView(
+                                        controller: _tabController,
+                                        children: [
+                                          buildTabContentAbout(
+                                            context,
+                                            employeeDetails,
+                                            employeeWorkInfoRecord,
+                                            employeeBankRecord,
+                                          ),
+                                          if (_showWorkTypeAndShiftTab)
+                                            buildTabContentWorkTypeAndShift(
+                                              context,
+                                              employeeWorkTypeRequest,
+                                              employeeWorkTypeRequestCount,
+                                              employeeRotatingWorkTypeRequest,
+                                              employeeRotatingWorkTypeRequestCount,
+                                              employeeShiftRequest,
+                                              employeeShiftRequestCount,
+                                              employeeRotatingShiftRequest,
+                                              employeeRotatingShiftRequestCount,
+                                              employeeDetails,
+                                              baseUrl,
+                                              employeeItems,
+                                              employeeIdMap,
+                                              workTypeIdMap,
+                                              workTypeItem,
+                                            ),
+                                        ],
+                                      ),
+                                    ),
                                   ],
-                                ),
-                                SizedBox(
-                                  height:
-                                      MediaQuery.of(context).size.height * 0.46,
-                                  child: TabBarView(
-                                    controller: _tabController,
-                                    children: [
-                                      buildTabContentAbout(
-                                        context,
-                                        employeeDetails,
-                                        employeeWorkInfoRecord,
-                                        employeeBankRecord,
-                                      ),
-                                      buildTabContentWorkTypeAndShift(
-                                        context,
-                                        employeeWorkTypeRequest,
-                                        employeeWorkTypeRequestCount,
-                                        employeeRotatingWorkTypeRequest,
-                                        employeeRotatingWorkTypeRequestCount,
-                                        employeeShiftRequest,
-                                        employeeShiftRequestCount,
-                                        employeeRotatingShiftRequest,
-                                        employeeRotatingShiftRequestCount,
-                                        employeeDetails,
-                                        baseUrl,
-                                        employeeItems,
-                                        employeeIdMap,
-                                        workTypeIdMap,
-                                        workTypeItem,
-                                      ),
-                                    ],
-                                  ),
                                 ),
                               ],
                             ),
@@ -5412,20 +5327,22 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
               ),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Padding(
-                      padding: EdgeInsets.only(left: 15.0),
-                      child: TextField(
-                        decoration: InputDecoration(
-                          labelText: 'Work Type Request',
-                          labelStyle: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black,
+                      padding: const EdgeInsets.only(left: 15.0),
+                      child: IgnorePointer(
+                        child: TextField(
+                          decoration: const InputDecoration(
+                            labelText: 'Work Type Request',
+                            labelStyle: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.black,
+                            ),
+                            enabled: false,
+                            border: InputBorder.none,
                           ),
-                          enabled: false,
-                          border: InputBorder.none,
+                          textAlign: TextAlign.center,
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
                   ),
@@ -5486,20 +5403,22 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
               ),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Padding(
-                      padding: EdgeInsets.only(left: 15.0),
-                      child: TextField(
-                        decoration: InputDecoration(
-                          labelText: 'Rotating Work Type',
-                          labelStyle: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black,
+                      padding: const EdgeInsets.only(left: 15.0),
+                      child: IgnorePointer(
+                        child: TextField(
+                          decoration: const InputDecoration(
+                            labelText: 'Rotating Work Type',
+                            labelStyle: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.black,
+                            ),
+                            enabled: false,
+                            border: InputBorder.none,
                           ),
-                          enabled: false,
-                          border: InputBorder.none,
+                          textAlign: TextAlign.center,
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
                   ),
@@ -5560,21 +5479,22 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
               ),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Padding(
-                      padding: EdgeInsets.only(left: 15.0),
-                      child: TextField(
-                        decoration: InputDecoration(
-                          labelText: 'Shift Request',
-                          labelStyle: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            // fontSize: 15,
-                            color: Colors.black,
+                      padding: const EdgeInsets.only(left: 15.0),
+                      child: IgnorePointer(
+                        child: TextField(
+                          decoration: const InputDecoration(
+                            labelText: 'Shift Request',
+                            labelStyle: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.black,
+                            ),
+                            enabled: false,
+                            border: InputBorder.none,
                           ),
-                          enabled: false,
-                          border: InputBorder.none,
+                          textAlign: TextAlign.center,
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
                   ),
@@ -5635,21 +5555,22 @@ class _EmployeeFormPageState extends State<EmployeeFormPage>
               ),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Padding(
-                      padding: EdgeInsets.only(left: 15.0),
-                      child: TextField(
-                        decoration: InputDecoration(
-                          labelText: 'Rotating Shift',
-                          labelStyle: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            // fontSize: 15,
-                            color: Colors.black,
+                      padding: const EdgeInsets.only(left: 15.0),
+                      child: IgnorePointer(
+                        child: TextField(
+                          decoration: const InputDecoration(
+                            labelText: 'Rotating Shift',
+                            labelStyle: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.black,
+                            ),
+                            enabled: false,
+                            border: InputBorder.none,
                           ),
-                          enabled: false,
-                          border: InputBorder.none,
+                          textAlign: TextAlign.center,
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
                   ),

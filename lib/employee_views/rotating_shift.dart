@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class RotatingShiftPage extends StatefulWidget {
   final String selectedEmployerId;
@@ -149,30 +149,22 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
 
   void accessChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
     var employeeId = prefs.getInt("employee_id");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/base/rotating-shift-create-permission-check/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/base/rotating-shift-create-permission-check/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       accessCheck = true;
     }
   }
 
   void permissionChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/permission-check/attendance');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/permission-check/attendance',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionCheck = true;
     }
@@ -204,14 +196,12 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
       arguments = {
@@ -242,20 +232,15 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Future<void> getRotatingShiftRequest() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     employeeId = widget.selectedEmployerId;
     setState(() {
       hasNoRecords = false;
     });
     if (currentPage != 0) {
-      var uri = Uri.parse(
-          '$typedServerUrl /api/base/individual-rotating-shifts?employee_id=$employeeId&page=$currentPage&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/individual-rotating-shifts?employee_id=$employeeId&page=$currentPage&search=$searchText',
+      );
+      if (response == null) return;
       if (response.statusCode == 200) {
         setState(() {
           requests.addAll(
@@ -290,12 +275,10 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
       }
     } else {
       currentPage = 1;
-      var uri = Uri.parse(
-          '$typedServerUrl/api/base/rotating-shift-assigns?employee_id=$employeeId&search=$searchText');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/base/rotating-shift-assigns?employee_id=$employeeId&search=$searchText',
+      );
+      if (response == null) return;
       if (response.statusCode == 200) {
         setState(() {
           requests.addAll(
@@ -333,14 +316,10 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
 
   Future<void> getEmployeeDetails() async {
     employeeId = widget.selectedEmployerId;
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         employeeDetails = jsonDecode(response.body);
@@ -352,14 +331,8 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Future<void> getRotatingShift() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-shifts/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/rotating-shifts/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       List<dynamic> responseBody = jsonDecode(response.body);
 
@@ -375,19 +348,13 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     allEmployeeList.clear();
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/employee/employee-selector?page=$page',
+      );
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         var responseBody = jsonDecode(response.body);
@@ -442,18 +409,9 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Future<void> updateRotatingShift(Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String rotatingShiftId = updatedDetails['id'].toString();
-    var uri = Uri.parse(
-        '$typedServerUrl/api/base/rotating-shift-assigns/$rotatingShiftId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/base/rotating-shift-assigns/$rotatingShiftId/',
       body: jsonEncode({
         "employee_id": updatedDetails['employee_id'],
         "rotating_shift_id": updatedDetails['rotating_shift_id'],
@@ -462,6 +420,7 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
         "rotate_after_day": updatedDetails['rotate_after_day'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       _errorMessage = null;
@@ -500,16 +459,8 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
 
   Future<void> createRotatingShiftRequest(
       Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/rotating-shift-assigns/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/base/rotating-shift-assigns/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "rotating_shift_id": createdDetails['rotating_shift_id'],
@@ -518,6 +469,7 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
         "rotate_after_day": createdDetails['rotate_after_day'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 201) {
       isSaveClick = false;
       _errorMessage = null;
@@ -684,15 +636,10 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Future<void> deleteRotatingShiftRequest(int requestId) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/base/rotating-shift-assigns/$requestId/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.deleteFromPrefs(
+      '/api/base/rotating-shift-assigns/$requestId/',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         isSaveClick = false;
@@ -1104,6 +1051,7 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
     );
   }
 
+  // ignore: unused_element
   void _showCreateRotatingShift(
       BuildContext context, selectedEmployeeFullName, selectedEmployerId) {
     final List<DropdownMenuItem<String>> basedOnItems = [
@@ -1574,8 +1522,6 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
   }
 
   Widget buildListItem(Map<String, dynamic> record, baseUrl, token) {
-    final image = employeeDetails['employee_profile'] ?? '';
-
     return GestureDetector(
       onTap: () {
         showDialog(
@@ -2112,10 +2058,6 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bool permissionCheck =
-        ModalRoute.of(context)?.settings.arguments != null
-            ? ModalRoute.of(context)!.settings.arguments as bool
-            : false;
     return Scaffold(
       backgroundColor: Colors.white,
       key: _scaffoldKey,
@@ -2123,6 +2065,10 @@ class _WorkTypeRequestPageState extends State<RotatingShiftPage> {
         forceMaterialTransparency: true,
         automaticallyImplyLeading: false,
         backgroundColor: Colors.white,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.black),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
         title: const Text('Rotating Shift',
             style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
       ),

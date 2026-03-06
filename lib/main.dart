@@ -8,6 +8,9 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api/api_client.dart';
+import 'api/employee_api.dart';
+import 'api/notifications_api.dart';
 import 'attendance_views/attendance_attendance.dart';
 import 'attendance_views/attendance_overview.dart';
 import 'attendance_views/attendance_request.dart';
@@ -26,7 +29,6 @@ import 'horilla_leave/selected_leave_type.dart';
 import 'horilla_main/login.dart';
 import 'horilla_main/home.dart';
 import 'horilla_main/notifications_list.dart';
-import 'package:http/http.dart' as http;
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
 FlutterLocalNotificationsPlugin();
@@ -40,6 +42,7 @@ List<Map<String, dynamic>> notifications = [];
 int notificationsCount = 0;
 bool isLoading = true;
 Timer? _notificationTimer;
+bool _notificationFetchInProgress = false;
 late Map<String, dynamic> arguments = {};
 List<Map<String, dynamic>> fetchedNotifications = [];
 Map<String, dynamic> newNotificationList = {};
@@ -63,9 +66,13 @@ Future<void> notificationTapBackground(NotificationResponse notificationResponse
 
 void _startNotificationTimer() {
   _notificationTimer?.cancel();
-  _notificationTimer = Timer.periodic(Duration(seconds: 3), (timer) {
+  _notificationTimer = Timer.periodic(const Duration(seconds: 60), (timer) {
     if (isAuthenticated) {
-      fetchNotifications();
+      if (_notificationFetchInProgress) return;
+      _notificationFetchInProgress = true;
+      fetchNotifications().whenComplete(() {
+        _notificationFetchInProgress = false;
+      });
       unreadNotificationsCount();
     } else {
       timer.cancel();
@@ -162,17 +169,15 @@ Future<void> prefetchData() async {
   if (!isAuthenticated) return;
 
   final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typed_serverUrl = prefs.getString("typed_url");
   var employeeId = prefs.getInt("employee_id");
+  final context = await ApiClient.contextFromPrefs(prefs: prefs);
 
-  if (token == null || typed_serverUrl == null || employeeId == null) return;
+  if (context == null || employeeId == null) return;
 
-  var uri = Uri.parse('$typed_serverUrl/api/employee/employees/$employeeId');
-  var response = await http.get(uri, headers: {
-    "Content-Type": "application/json",
-    "Authorization": "Bearer $token",
-  });
+  final response = await EmployeeApi.fetchEmployee(
+    context,
+    employeeId: employeeId,
+  );
 
   if (response.statusCode == 200) {
     final responseData = jsonDecode(response.body);
@@ -207,17 +212,10 @@ Future<void> prefetchData() async {
 Future<void> markAllReadNotification() async {
   if (!isAuthenticated) return;
 
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typed_serverUrl = prefs.getString("typed_url");
+  final context = await ApiClient.contextFromPrefs();
+  if (context == null) return;
 
-  if (token == null || typed_serverUrl == null) return;
-
-  var uri = Uri.parse('$typed_serverUrl/api/notifications/notifications/bulk-read/');
-  var response = await http.post(uri, headers: {
-    "Content-Type": "application/json",
-    "Authorization": "Bearer $token",
-  });
+  final response = await NotificationsApi.markAllRead(context: context);
 
   if (response.statusCode == 200) {
     notifications.clear();
@@ -228,29 +226,19 @@ Future<void> markAllReadNotification() async {
 
 Future<void> fetchNotifications() async {
   if (!isAuthenticated) {
-    print('Notification fetch stopped - unauthenticated');
     return;
   }
 
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typed_serverUrl = prefs.getString("typed_url");
-
-  if (token == null || typed_serverUrl == null) {
-    print('Missing required data for notifications');
+  final context = await ApiClient.contextFromPrefs();
+  if (context == null) {
     return;
   }
-
 
   try {
-    print('Fetching notifications...');
-    var uri = Uri.parse(
-        '$typed_serverUrl/api/notifications/notifications/list/unread?page=${currentPage == 0 ? 1 : currentPage}');
-
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    }).timeout(Duration(seconds: 3));
+    final response = await NotificationsApi.fetchUnread(
+      context: context,
+      page: currentPage == 0 ? 1 : currentPage,
+    ).timeout(const Duration(seconds: 8));
 
     if (response.statusCode == 200) {
       List<Map<String, dynamic>> fetchedNotifications =
@@ -282,34 +270,24 @@ Future<void> fetchNotifications() async {
         print('$timeAgo by User $user');
         isLoading = false;
       } else {
-        print("No notifications available.");
       }
-    } else {
-      print('Notification fetch failed with status: ${response.statusCode}');
     }
-  } on SocketException catch (e) {
-    print('Connection error fetching notifications: $e');
-  } on TimeoutException catch (e) {
-    print('Timeout fetching notifications: $e');
-  } on Exception catch (e) {
-    print('Error fetching notifications: $e');
+  } on SocketException {
+    return;
+  } on TimeoutException {
+    return;
+  } on Exception {
+    return;
   }
 }
 
 Future<void> unreadNotificationsCount() async {
   if (!isAuthenticated) return;
 
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typed_serverUrl = prefs.getString("typed_url");
+  final context = await ApiClient.contextFromPrefs();
+  if (context == null) return;
 
-  if (token == null || typed_serverUrl == null) return;
-
-  var uri = Uri.parse('$typed_serverUrl/api/notifications/notifications/list/unread');
-  var response = await http.get(uri, headers: {
-    "Content-Type": "application/json",
-    "Authorization": "Bearer $token",
-  });
+  final response = await NotificationsApi.fetchUnreadCount(context: context);
 
   if (response.statusCode == 200) {
     notificationsCount = jsonDecode(response.body)['count'];
@@ -326,6 +304,7 @@ class LoginApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      debugShowCheckedModeBanner: false,
       title: 'Login Page',
       navigatorKey: navigatorKey,
       home: FutureBuilderPage(),
@@ -382,7 +361,7 @@ class FutureBuilderPage extends StatefulWidget {
 }
 
 class _FutureBuilderPageState extends State<FutureBuilderPage> {
-  late Future<bool> _futurePath;
+  late Future<bool>  _futurePath;
 
   @override
   void initState() {

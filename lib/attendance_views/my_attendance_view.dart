@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../api/api_client.dart';
+import '../api/base_api.dart';
+import '../api/employee_api.dart';
 
 class MyAttendanceViews extends StatefulWidget {
   const MyAttendanceViews({super.key});
@@ -80,14 +82,14 @@ class _MyAttendanceViews extends State<MyAttendanceViews>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null || employeeId == null) return;
+
+    final response = await EmployeeApi.fetchEmployee(
+      context,
+      employeeId: employeeId,
+    );
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -120,13 +122,10 @@ class _MyAttendanceViews extends State<MyAttendanceViews>
 
   Future<void> getAllShiftNames() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/employee-shift/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+
+    final response = await BaseApi.get(context, 'employee-shift/');
     if (response.statusCode == 200) {
       setState(() {
         requestsShiftNames = List<Map<String, dynamic>>.from(
@@ -160,6 +159,10 @@ class _MyAttendanceViews extends State<MyAttendanceViews>
       appBar: AppBar(
         backgroundColor: Colors.white,
         automaticallyImplyLeading: false,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.black),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
         title: const Text('My Attendances',
             style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
         actions: const [],

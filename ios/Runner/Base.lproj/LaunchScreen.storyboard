@@ -23,6 +23,8 @@
                         <constraints>
                             <constraint firstItem="YRO-k0-Ey4" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="1a2-6s-vTC"/>
                             <constraint firstItem="YRO-k0-Ey4" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" id="4X2-HB-R7a"/>
+                            <constraint firstItem="YRO-k0-Ey4" firstAttribute="width" constant="150" id="m8n-2c-K7s"/>
+                            <constraint firstItem="YRO-k0-Ey4" firstAttribute="height" constant="150" id="q8b-GP-3wG"/>
                         </constraints>
                     </view>
                 </viewController>

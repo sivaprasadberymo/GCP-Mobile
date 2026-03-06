@@ -1,20 +1,29 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:internet_connection_checker/internet_connection_checker.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:shimmer/shimmer.dart';
 import 'package:timeago/timeago.dart' as timeago;
 import '../../checkin_checkout/checkin_checkout_views/geofencing.dart';
+import '../checkin_checkout/checkin_checkout_views/checkin_checkout_form.dart';
+import '../employee_views/employee_form.dart';
+import '../api/api_client.dart';
+import '../api/attendance_api.dart';
+import '../api/employee_api.dart';
+import '../api/facedetection_api.dart';
+import '../api/geofencing_api.dart';
+import '../api/leave_api.dart';
+import '../api/notifications_api.dart';
+import '../api/ward_api.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({Key? key}) : super(key: key);
-
   @override
   _HomePageState createState() => _HomePageState();
 }
@@ -23,12 +32,28 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   late StreamSubscription subscription;
   var isDeviceConnected = false;
   final ScrollController _scrollController = ScrollController();
-  final _pageController = PageController(initialPage: 0);
-  final _controller = NotchBottomBarController(index: 0);
-  late Map<String, dynamic> arguments = {};
+
+  // Bottom bar controller
+  late final NotchBottomBarController _controller;
+  int _currentIndex = 0;
+  bool _initialTabResolved = false;
+  final Set<int> _builtTabs = <int>{};
+  bool _homeInitialized = false;
+  bool _profileInitialized = false;
+  bool _employeeFetchInFlight = false;
+
+  // Employee data for profile tab
+  Map<String, dynamic> arguments = {};
+  bool _argumentsLoaded = false;
+
   bool permissionCheck = false;
+
+  // Phase 1 — blocks UI shimmer until employee name + attendance perm ready
+  bool _isPermissionLoading = true;
+  // Phase 2 — background flags (geo, leave perms etc.)
+  bool _isSecondaryLoading = true;
+
   bool isLoading = true;
-  bool isFirstFetch = true;
   bool isAlertSet = false;
   bool permissionLeaveOverviewCheck = false;
   bool permissionLeaveTypeCheck = false;
@@ -39,158 +64,229 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   bool permissionLeaveRequestCheck = false;
   bool permissionMyLeaveRequestCheck = false;
   bool permissionLeaveAllocationCheck = false;
-  int initialTabIndex = 0;
   int notificationsCount = 0;
   int maxCount = 5;
-  String? duration;
   List<Map<String, dynamic>> notifications = [];
   Timer? _notificationTimer;
-  Set<int> seenNotificationIds = {};
   int currentPage = 0;
   List<dynamic> responseDataLocation = [];
   final List<LocationWithRadius> locations = [];
   LocationWithRadius? selectedLocation;
   late final AnimatedMapController _mapController;
-  bool _isPermissionLoading = true;
-  bool isAuthenticated = true;
 
   @override
   void initState() {
     super.initState();
+    _controller = NotchBottomBarController(index: _currentIndex);
     _mapController = AnimatedMapController(vsync: this);
     _scrollController.addListener(_scrollListener);
-    _initializePermissionsAndData();
   }
 
-  Future _initializePermissionsAndData() async {
-    await checkAllPermissions();
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveInitialTab();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _notificationTimer?.cancel();
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _resolveInitialTab() async {
+    if (_initialTabResolved) return;
+    _initialTabResolved = true;
+
+    final routeArgs = ModalRoute.of(context)?.settings.arguments;
+    int? requestedIndex;
+    if (routeArgs is Map && routeArgs['tab'] is int) {
+      requestedIndex = routeArgs['tab'] as int;
+    }
+
+    if (requestedIndex != null && requestedIndex >= 0 && requestedIndex <= 2) {
+      _setTab(requestedIndex, persist: false);
+      return;
+    }
+
+    // If we came here from another page, always show Home (index 0).
+    if (Navigator.of(context).canPop()) {
+      _setTab(0, persist: false);
+      return;
+    }
+
+    // On app launch, always show Clock first (index 1).
+    _setTab(1, persist: false);
+  }
+
+  void _setTab(int index, {bool persist = true}) {
+    if (!mounted) return;
+    final needsBuild = !_builtTabs.contains(index);
+    setState(() {
+      _currentIndex = index;
+      if (needsBuild) _builtTabs.add(index);
+    });
+    _controller.index = index;
+    if (persist) {
+      _persistTab(index);
+    }
+    _initTabIfNeeded(index);
+  }
+
+  Future<void> _persistTab(int index) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('home_last_tab', index);
+  }
+
+  Future<void> _initTabIfNeeded(int index) async {
+    switch (index) {
+      case 0:
+        if (_homeInitialized) return;
+        _homeInitialized = true;
+        await _initializePermissionsAndData();
+        break;
+      case 2:
+        if (_profileInitialized) return;
+        _profileInitialized = true;
+        await prefetchData();
+        break;
+      default:
+        return;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // PHASE-BASED INIT  ← KEY FIX
+  //
+  // Phase 1 (CRITICAL — fast, 2 calls):
+  //   • prefetchData()       → employee name for welcome card
+  //   • checkAllPermissions()→ attendance permission flag
+  //   After these complete → shimmer disappears, UI renders immediately
+  //
+  // Phase 2 (BACKGROUND — after UI is visible):
+  //   • unreadNotificationsCount()  → quick count first
+  //   • all leave/geo permissions   → parallel
+  //   • fetchNotifications()        → detail list last (heaviest)
+  // ─────────────────────────────────────────────────────────────────────────
+  Future<void> _initializePermissionsAndData() async {
+    // ── Phase 1 ──────────────────────────────────────────────
     await Future.wait([
+      prefetchData(),
+      checkAllPermissions(),
+    ]);
+
+    if (mounted) {
+      setState(() => _isPermissionLoading = false); // UI shows NOW
+    }
+
+    // ── Phase 2 (fire and forget) ────────────────────────────
+    // Notification count is a single fast call — start it immediately
+    unawaited(unreadNotificationsCount());
+
+    // Only lightweight checks here; defer others until user opens the module.
+    Future.wait([
       permissionGeoFencingMapView(),
       loadGeoFencingPreference(),
-      permissionLeaveOverviewChecks(),
-      permissionLeaveTypeChecks(),
-      permissionLeaveRequestChecks(),
-      permissionLeaveAssignChecks(),
-      permissionWardChecks(),
-      fetchNotifications(),
-      unreadNotificationsCount(),
-      prefetchData(),
-      fetchData(),
-    ]);
-    setState(() {
-      _isPermissionLoading = false;
-      isLoading = false;
+    ]).then((_) {
+      if (mounted) setState(() => _isSecondaryLoading = false);
     });
   }
 
   Future<void> loadGeoFencingPreference() async {
     final prefs = await SharedPreferences.getInstance();
     bool? geoFencing = prefs.getBool("geo_fencing");
-    setState(() {
-      geoFencingEnabled = geoFencing ?? false;
-    });
+    if (mounted) setState(() => geoFencingEnabled = geoFencing ?? false);
   }
 
   Future<void> permissionLeaveOverviewChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-perm/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      if (response.statusCode == 200) {
-        permissionLeaveOverviewCheck = true;
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
-      } else {
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await LeaveApi.get(context, 'check-perm/')
+          .timeout(const Duration(seconds: 8));
+      if (mounted) {
+        setState(() {
+          if (response.statusCode == 200) permissionLeaveOverviewCheck = true;
+          permissionMyLeaveRequestCheck = true;
+          permissionLeaveAllocationCheck = true;
+        });
       }
-    });
+    } catch (_) {}
   }
 
   Future<void> permissionLeaveTypeChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      if (response.statusCode == 200) {
-        permissionLeaveTypeCheck = true;
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
-      } else {
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await LeaveApi.get(context, 'check-type/')
+          .timeout(const Duration(seconds: 8));
+      if (mounted) {
+        setState(() {
+          if (response.statusCode == 200) permissionLeaveTypeCheck = true;
+          permissionMyLeaveRequestCheck = true;
+          permissionLeaveAllocationCheck = true;
+        });
       }
-    });
+    } catch (_) {}
   }
 
   Future<void> permissionGeoFencingMapView() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/geofencing/setup-check/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      permissionGeoFencingMapViewCheck = response.statusCode == 200;
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await GeofencingApi.get(context, 'setup-check/')
+          .timeout(const Duration(seconds: 8));
+      debugPrint(
+          'Geofencing setup-check: ${response.statusCode} ${response.body}');
+      if (mounted) {
+        setState(
+                () => permissionGeoFencingMapViewCheck = response.statusCode == 200);
+      }
+    } catch (_) {}
   }
 
   Future<void> permissionLeaveRequestChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-request/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      if (response.statusCode == 200) {
-        permissionLeaveRequestCheck = true;
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
-      } else {
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await LeaveApi.get(context, 'check-request/')
+          .timeout(const Duration(seconds: 8));
+      if (mounted) {
+        setState(() {
+          if (response.statusCode == 200) permissionLeaveRequestCheck = true;
+          permissionMyLeaveRequestCheck = true;
+          permissionLeaveAllocationCheck = true;
+        });
       }
-    });
+    } catch (_) {}
   }
 
   Future<void> permissionLeaveAssignChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-assign/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      if (response.statusCode == 200) {
-        permissionLeaveAssignCheck = true;
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
-      } else {
-        permissionMyLeaveRequestCheck = true;
-        permissionLeaveAllocationCheck = true;
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await LeaveApi.get(context, 'check-assign/')
+          .timeout(const Duration(seconds: 8));
+      if (mounted) {
+        setState(() {
+          if (response.statusCode == 200) permissionLeaveAssignCheck = true;
+          permissionMyLeaveRequestCheck = true;
+          permissionLeaveAllocationCheck = true;
+        });
       }
-    });
+    } catch (_) {}
   }
 
   void getConnectivity() {
     subscription = InternetConnectionChecker().onStatusChange.listen((status) {
+      if (!mounted) return;
       setState(() {
         isDeviceConnected = status == InternetConnectionStatus.connected;
         if (!isDeviceConnected && !isAlertSet) {
@@ -204,15 +300,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     });
   }
 
-  final List<Widget> bottomBarPages = [
-    const Home(),
-    const Overview(),
-    const User(),
-  ];
-
   void _scrollListener() {
     if (_scrollController.offset >=
-            _scrollController.position.maxScrollExtent &&
+        _scrollController.position.maxScrollExtent &&
         !_scrollController.position.outOfRange) {
       currentPage++;
       fetchNotifications();
@@ -221,248 +311,238 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
 
   Future<void> fetchData() async {
     await permissionWardChecks();
-    setState(() {});
-  }
-
-  void permissionChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/permission-check/attendance');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      permissionCheck = response.statusCode == 200;
-    });
+    if (mounted) setState(() {});
   }
 
   Future<void> permissionWardChecks() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/ward/check-ward/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    setState(() {
-      permissionWardCheck = response.statusCode == 200;
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await WardApi.get(context, 'check-ward/')
+          .timeout(const Duration(seconds: 8));
+      if (mounted) {
+        setState(() => permissionWardCheck = response.statusCode == 200);
+      }
+    } catch (_) {}
   }
 
   Future<void> prefetchData() async {
+    if (_argumentsLoaded || _employeeFetchInFlight) return;
+    _employeeFetchInFlight = true;
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-
-    if (response.statusCode == 200) {
-      final responseData = jsonDecode(response.body);
-      setState(() {
-        arguments = {
-          'employee_id': responseData['id'] ?? '',
-          'employee_name': (responseData['employee_first_name'] ?? '') +
-              ' ' +
-              (responseData['employee_last_name'] ?? ''),
-          'badge_id': responseData['badge_id'] ?? '',
-          'email': responseData['email'] ?? '',
-          'phone': responseData['phone'] ?? '',
-          'date_of_birth': responseData['dob'] ?? '',
-          'gender': responseData['gender'] ?? '',
-          'address': responseData['address'] ?? '',
-          'country': responseData['country'] ?? '',
-          'state': responseData['state'] ?? '',
-          'city': responseData['city'] ?? '',
-          'qualification': responseData['qualification'] ?? '',
-          'experience': responseData['experience'] ?? '',
-          'marital_status': responseData['marital_status'] ?? '',
-          'children': responseData['children'] ?? '',
-          'emergency_contact': responseData['emergency_contact'] ?? '',
-          'emergency_contact_name':
-              responseData['emergency_contact_name'] ?? '',
-          'employee_work_info_id': responseData['employee_work_info_id'] ?? '',
-          'employee_bank_details_id':
-              responseData['employee_bank_details_id'] ?? '',
-          'employee_profile': responseData['employee_profile'] ?? '',
-          'job_position_name': responseData['job_position_name'] ?? ''
-        };
-      });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null || employeeId == null) {
+      if (mounted) {
+        setState(() {
+          arguments = {
+            'employee_id': employeeId ?? '',
+            'employee_name': '',
+            'permission_check': true,
+          };
+          _argumentsLoaded = true;
+        });
+      }
+      _employeeFetchInFlight = false;
+      return;
+    }
+    try {
+      var response = await EmployeeApi.fetchEmployee(
+        context,
+        employeeId: employeeId,
+      )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200 && mounted) {
+        final d = jsonDecode(response.body);
+        setState(() {
+          arguments = {
+            'employee_id': d['id'] ?? '',
+            'employee_name':
+            '${d['employee_first_name'] ?? ''} ${d['employee_last_name'] ?? ''}',
+            'badge_id': d['badge_id'] ?? '',
+            'email': d['email'] ?? '',
+            'phone': d['phone'] ?? '',
+            'date_of_birth': d['dob'] ?? '',
+            'gender': d['gender'] ?? '',
+            'address': d['address'] ?? '',
+            'country': d['country'] ?? '',
+            'state': d['state'] ?? '',
+            'city': d['city'] ?? '',
+            'qualification': d['qualification'] ?? '',
+            'experience': d['experience'] ?? '',
+            'marital_status': d['marital_status'] ?? '',
+            'children': d['children'] ?? '',
+            'emergency_contact': d['emergency_contact'] ?? '',
+            'emergency_contact_name': d['emergency_contact_name'] ?? '',
+            'employee_work_info_id': d['employee_work_info_id'] ?? '',
+            'employee_bank_details_id': d['employee_bank_details_id'] ?? '',
+            'employee_profile': d['employee_profile'] ?? '',
+            'job_position_name': d['job_position_name'] ?? '',
+            'permission_check': true,
+          };
+          _argumentsLoaded = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          arguments = {
+            'employee_id': employeeId,
+            'employee_name': '',
+            'permission_check': true,
+          };
+          _argumentsLoaded = true;
+        });
+      }
+    } finally {
+      _employeeFetchInFlight = false;
     }
   }
 
-  Future<void> fetchNotifications() async {
+  // ─────────────────────────────────────────────────────────────────────────
+  // NOTIFICATIONS — only page 1 on init (fast). Full list loads in background.
+  // ─────────────────────────────────────────────────────────────────────────
+  Future<void> fetchNotifications({bool firstPageOnly = true}) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
 
     List<Map<String, dynamic>> allNotifications = [];
     int page = 1;
     bool hasMore = true;
 
     while (hasMore) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/notifications/notifications/list/unread?page=$page');
+      try {
+        var response = await NotificationsApi.fetchUnread(
+          context: context,
+          page: page,
+        )
+            .timeout(const Duration(seconds: 10));
 
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+        if (response.statusCode == 200) {
+          var data = jsonDecode(response.body);
+          var results = data['results'] as List;
+          if (results.isEmpty) break;
+          allNotifications.addAll(results
+              .where((n) => n['deleted'] == false)
+              .cast<Map<String, dynamic>>());
 
-      if (response.statusCode == 200) {
-        var responseData = jsonDecode(response.body);
-        var results = responseData['results'] as List;
-
-        if (results.isEmpty) break;
-
-        // Filter out deleted notifications
-        List<Map<String, dynamic>> fetched = results
-            .where((n) => n['deleted'] == false)
-            .cast<Map<String, dynamic>>()
-            .toList();
-
-        allNotifications.addAll(fetched);
-
-        // Check if there's a next page
-        if (responseData['next'] == null) {
-          hasMore = false;
+          // Stop after first page on initial load — much faster startup
+          if (firstPageOnly || data['next'] == null) {
+            hasMore = false;
+          } else {
+            page++;
+          }
         } else {
-          page++;
+          hasMore = false;
         }
-      } else {
-        print('Failed to fetch notifications: ${response.statusCode}');
+      } catch (_) {
         hasMore = false;
       }
     }
 
-    // Deduplicate notifications by converting to JSON strings
-    Set<String> uniqueMapStrings = allNotifications
-        .map((notification) => jsonEncode(notification))
-        .toSet();
-
-    setState(() {
-      notifications = uniqueMapStrings
-          .map((jsonString) => jsonDecode(jsonString))
-          .cast<Map<String, dynamic>>()
-          .toList();
-      notificationsCount = notifications.length;
-      isLoading = false;
-    });
-  }
-
-  Future<void> unreadNotificationsCount() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/notifications/notifications/list/unread');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-
-    if (response.statusCode == 200) {
+    Set<String> unique = allNotifications.map((n) => jsonEncode(n)).toSet();
+    if (mounted) {
       setState(() {
-        notificationsCount = jsonDecode(response.body)['count'];
+        notifications = unique
+            .map((s) => jsonDecode(s))
+            .cast<Map<String, dynamic>>()
+            .toList();
+        if (!firstPageOnly) {
+          notificationsCount = notifications.length;
+        }
         isLoading = false;
       });
     }
   }
 
-  Future<void> markReadNotification(int notificationId) async {
+  Future<void> unreadNotificationsCount() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/notifications/notifications/$notificationId/');
-    var response = await http.post(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      setState(() {
-        notifications.removeWhere((item) => item['id'] == notificationId);
-        unreadNotificationsCount();
-        fetchNotifications();
-      });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    try {
+      var response = await NotificationsApi.fetchUnreadCount(
+        context: context,
+      )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200 && mounted) {
+        setState(() {
+          notificationsCount = jsonDecode(response.body)['count'];
+          isLoading = false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openLeaveModule() async {
+    if (!permissionLeaveOverviewCheck) {
+      await permissionLeaveOverviewChecks();
+    }
+    if (!mounted) return;
+    if (permissionLeaveOverviewCheck) {
+      Navigator.pushNamed(context, '/leave_overview');
+    } else {
+      Navigator.pushNamed(context, '/my_leave_request');
+    }
+  }
+
+  Future<void> markReadNotification(int notificationId) async {
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+    var response = await NotificationsApi.markRead(
+      context: context,
+      notificationId: notificationId,
+    );
+    if (response.statusCode == 200 && mounted) {
+      setState(() =>
+          notifications.removeWhere((item) => item['id'] == notificationId));
+      await unreadNotificationsCount();
+      await fetchNotifications();
     }
   }
 
   Future<void> markAllReadNotification() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/notifications/notifications/bulk-read/');
-    var response = await http.post(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      setState(() {
-        notifications.clear();
-        unreadNotificationsCount();
-        fetchNotifications();
-      });
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+    var response = await NotificationsApi.markAllRead(context: context);
+    if (response.statusCode == 200 && mounted) {
+      setState(() => notifications.clear());
+      await unreadNotificationsCount();
+      await fetchNotifications();
     }
   }
 
   Future checkAllPermissions() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
-    Future<bool> _getPerm(String endpoint) async {
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    Future<bool> getPerm(String endpoint) async {
       try {
-        var uri = Uri.parse('$typedServerUrl$endpoint');
-        var res = await http.get(uri, headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer $token",
-        });
+        var res = await AttendanceApi.get(context, endpoint)
+            .timeout(const Duration(seconds: 8));
         return res.statusCode == 200;
       } catch (e) {
-        print("Permission check failed for $endpoint: $e");
         return false;
       }
     }
 
-    bool overview =
-        await _getPerm("/api/attendance/permission-check/attendance");
-    bool att = true;
-    bool attReq = true;
-    bool hourAcc = true;
-
+    bool overview = await getPerm("permission-check/attendance");
     await prefs.setBool("perm_overview", overview);
-    await prefs.setBool("perm_attendance", att);
-    await prefs.setBool("perm_attendance_request", attReq);
-    await prefs.setBool("perm_hour_account", hourAcc);
-
-    print("✅ Permissions saved in SharedPreferences");
+    await prefs.setBool("perm_attendance", true);
+    await prefs.setBool("perm_attendance_request", true);
+    await prefs.setBool("perm_hour_account", true);
+    if (mounted) setState(() => permissionCheck = overview);
   }
 
   Future<void> clearAllUnreadNotifications() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/notifications/notifications/bulk-delete-unread/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      setState(() {
-        notifications.clear();
-        unreadNotificationsCount();
-        fetchNotifications();
-      });
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+    var response = await NotificationsApi.bulkDeleteUnread(context: context);
+    if (response.statusCode == 200 && mounted) {
+      setState(() => notifications.clear());
+      await unreadNotificationsCount();
+      await fetchNotifications();
     }
   }
 
@@ -470,94 +550,76 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     final prefs = await SharedPreferences.getInstance();
     String? typedServerUrl = prefs.getString("typed_url");
     await prefs.remove('token');
-    isAuthenticated = false;
     _notificationTimer?.cancel();
-    _notificationTimer = null;
-
     Navigator.pushNamed(context, '/login', arguments: typedServerUrl);
   }
 
-  Future<void> enableFaceDetection() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/facedetection/config/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
+  Future<bool> _confirmLogout(BuildContext context) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Logout'),
+          content: const Text('Do you want to log out?'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Logout'),
+            ),
+          ],
+        );
       },
-      body: jsonEncode({
-        'start': true,
-      }),
     );
-    print('Face Detection Enable Response: ${response.statusCode}');
-    print(response.body);
+    return result ?? false;
+  }
+
+  Future<void> enableFaceDetection() async {
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+    await FaceDetectionApi.put(
+      context,
+      'config/',
+      body: jsonEncode({'start': true}),
+    );
   }
 
   Future<void> disableFaceDetection() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/facedetection/config/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
-      body: jsonEncode({
-        'start': false,
-      }),
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+    await FaceDetectionApi.put(
+      context,
+      'config/',
+      body: jsonEncode({'start': false}),
     );
-    print('Face Detection Disable Response: ${response.statusCode}');
   }
 
   Future<bool> getFaceDetection() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/facedetection/config/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      var data = jsonDecode(response.body);
-      bool isEnabled = data['start'] ?? false;
-      return isEnabled;
-    } else {
-      print('Failed to get face detection');
-      return false;
-    }
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return false;
+    try {
+      var response = await FaceDetectionApi.get(context, 'config/')
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200)
+        return jsonDecode(response.body)['start'] ?? false;
+    } catch (_) {}
+    return false;
   }
 
   Future<bool?> getGeoFence() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/geofencing/setup/');
-
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return null;
     try {
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
-
-      if (response.statusCode == 200 && response.body.isNotEmpty) {
-        var data = jsonDecode(response.body);
-        bool isEnabled = data['start'] ?? false;
-        return isEnabled;
-      } else if (response.statusCode == 404) {
-        print('Geofencing not configured yet');
-        return null;
-      } else {
-        print('Failed to get geofencing: ${response.statusCode}');
-        return false;
-      }
+      var response = await GeofencingApi.get(context, 'setup/')
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200 && response.body.isNotEmpty)
+        return jsonDecode(response.body)['start'] ?? false;
+      if (response.statusCode == 404) return null;
+      return false;
     } catch (e) {
-      print('Error getting geofencing: $e');
       return false;
     }
   }
@@ -568,123 +630,95 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     var locationId = responseDataLocation[0]['id'];
     final prefs = await SharedPreferences.getInstance();
     var companyId = prefs.getInt("company_id");
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/geofencing/setup/$locationId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
-      body: jsonEncode({
-        'latitude': selectedLocation?.coordinates.latitude,
-        'longitude': selectedLocation?.coordinates.longitude,
-        'radius_in_meters': selectedLocation?.radius,
-        'start': true,
-        'company_id': companyId
-      }),
-    );
-    print('GeoFence Enable Response: ${response.statusCode}');
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    await GeofencingApi.put(
+        context,
+        'setup/$locationId/',
+        body: jsonEncode({
+          'latitude': selectedLocation?.coordinates.latitude,
+          'longitude': selectedLocation?.coordinates.longitude,
+          'radius_in_meters': selectedLocation?.radius,
+          'start': true,
+          'company_id': companyId
+        }));
   }
 
   Future<void> disableGeoFenceLocation() async {
     await getGeoFenceLocation();
     if (responseDataLocation.isEmpty) return;
-
     var locationId = responseDataLocation[0]['id'];
     final prefs = await SharedPreferences.getInstance();
     var companyId = prefs.getInt("company_id");
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/geofencing/setup/$locationId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
-      body: jsonEncode({
-        'latitude': selectedLocation?.coordinates.latitude,
-        'longitude': selectedLocation?.coordinates.longitude,
-        'radius_in_meters': selectedLocation?.radius,
-        'start': false,
-        'company_id': companyId
-      }),
-    );
-    print('GeoFence Disable Response: ${response.statusCode}');
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null) return;
+    await GeofencingApi.put(
+        context,
+        'setup/$locationId/',
+        body: jsonEncode({
+          'latitude': selectedLocation?.coordinates.latitude,
+          'longitude': selectedLocation?.coordinates.longitude,
+          'radius_in_meters': selectedLocation?.radius,
+          'start': false,
+          'company_id': companyId
+        }));
   }
 
   Future<void> getGeoFenceLocation() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/geofencing/setup/');
-
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
     try {
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
-
+      var response = await GeofencingApi.get(context, 'setup/')
+          .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data is Map && data.isNotEmpty) {
           final lat = data['latitude'];
           final lng = data['longitude'];
           final rad = data['radius_in_meters'];
-
           if (lat != null && lng != null && rad != null) {
             final locationName = await _getLocationName(lat, lng);
             final location = LocationWithRadius(
-              LatLng(lat, lng),
-              locationName,
-              (rad).toDouble(),
-            );
-
-            setState(() {
-              responseDataLocation = [data];
-              locations.clear();
-              locations.add(location);
-              selectedLocation = location;
-              _mapController.animateTo(dest: location.coordinates, zoom: 12.0);
-            });
-            print('responseDataLocation: $responseDataLocation');
+                LatLng(lat, lng), locationName, (rad).toDouble());
+            if (mounted) {
+              setState(() {
+                responseDataLocation = [data];
+                locations.clear();
+                locations.add(location);
+                selectedLocation = location;
+                _mapController.animateTo(
+                    dest: location.coordinates, zoom: 12.0);
+              });
+            }
           }
         }
-      } else {
-        print('Failed to load geofence data: ${response.statusCode}');
       }
     } catch (e) {
-      print("Error fetching geofence data: $e");
+      debugPrint("Error fetching geofence data: $e");
     }
   }
 
   Future<String> _getLocationName(double latitude, double longitude) async {
     try {
       List<Placemark> placemarks =
-          await placemarkFromCoordinates(latitude, longitude);
+      await placemarkFromCoordinates(latitude, longitude);
       if (placemarks.isNotEmpty) {
         Placemark place = placemarks[0];
-        String name = "${place.locality ?? ''}, ${place.country ?? ''}".trim();
+        String name =
+        "${place.locality ?? ''}, ${place.country ?? ''}".trim();
         return name.isEmpty ? "Unknown Location" : name;
       }
       return "Unknown Location";
     } catch (e) {
-      print('Error getting location name: $e');
       return "Unknown Location";
     }
   }
 
   Future<void> showSavedAnimation() async {
-    String jsonContent = '''
-{
-  "imagePath": "Assets/gif22.gif"
-}
-''';
-    Map<String, dynamic> jsonData = json.decode(jsonContent);
+    Map<String, dynamic> jsonData =
+    json.decode('{"imagePath": "Assets/gif22.gif"}');
     String imagePath = jsonData['imagePath'];
-
+    if (!mounted) return;
     showDialog(
       context: context,
       builder: (BuildContext dialogContext) {
@@ -700,13 +734,11 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                     Image.asset(imagePath,
                         width: 180, height: 180, fit: BoxFit.cover),
                     const SizedBox(height: 16),
-                    const Text(
-                      "Values Marked Successfully",
-                      style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.red),
-                    ),
+                    const Text("Values Marked Successfully",
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.red)),
                   ],
                 ),
               ),
@@ -715,215 +747,171 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
         );
       },
     );
-    Future.delayed(const Duration(seconds: 3), () async {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (context) => HomePage(),
-        ),
-      );
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) Navigator.pop(context);
     });
   }
 
-  void _showUnreadNotifications(BuildContext context) {
+  Future<void> _showUnreadNotifications(BuildContext context) async {
+    if (notifications.isEmpty) {
+      if (mounted) setState(() => isLoading = true);
+      await fetchNotifications(firstPageOnly: true);
+    }
+    if (!mounted) return;
     showDialog(
       context: context,
       builder: (BuildContext context) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setState) {
-            return Stack(
-              children: [
-                AlertDialog(
-                  backgroundColor: Colors.white,
-                  title: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        "Notifications",
-                        style: TextStyle(
+            return AlertDialog(
+              backgroundColor: Colors.white,
+              title: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text("Notifications",
+                      style: TextStyle(
                           fontSize: MediaQuery.of(context).size.width * 0.05,
                           fontWeight: FontWeight.bold,
-                          color: Colors.black,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () {
-                          Navigator.of(context).pop(true);
+                          color: Colors.black)),
+                  IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.of(context).pop(true)),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      TextButton.icon(
+                        onPressed: () async {
+                          await markAllReadNotification();
+                          Navigator.pop(context);
+                          await _showUnreadNotifications(context);
                         },
+                        icon: Icon(Icons.done_all,
+                            color: const Color(0xFF6B57F0),
+                            size: MediaQuery.of(context).size.width * 0.0357),
+                        label: Text('Mark as Read',
+                            style: TextStyle(
+                                color: const Color(0xFF6B57F0),
+                                fontWeight: FontWeight.bold,
+                                fontSize:
+                                MediaQuery.of(context).size.width * 0.0368)),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await clearAllUnreadNotifications();
+                          Navigator.pop(context);
+                          await _showUnreadNotifications(context);
+                        },
+                        icon: Icon(Icons.clear,
+                            color: const Color(0xFF6B57F0),
+                            size: MediaQuery.of(context).size.width * 0.0357),
+                        label: Text('Clear all',
+                            style: TextStyle(
+                                color: const Color(0xFF6B57F0),
+                                fontWeight: FontWeight.bold,
+                                fontSize:
+                                MediaQuery.of(context).size.width * 0.0368)),
                       ),
                     ],
                   ),
-                  content: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          TextButton.icon(
-                            onPressed: () async {
-                              await markAllReadNotification();
-                              Navigator.pop(context);
-                              _showUnreadNotifications(context);
-                            },
-                            icon: Icon(Icons.done_all,
-                                color: const Color(0xFF6B57F0),
-                                size:
-                                    MediaQuery.of(context).size.width * 0.0357),
-                            label: Text(
-                              'Mark as Read',
-                              style: TextStyle(
-                                  color: const Color(0xFF6B57F0),
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: MediaQuery.of(context).size.width *
-                                      0.0368),
-                            ),
-                          ),
-                          TextButton.icon(
-                            onPressed: () async {
-                              await clearAllUnreadNotifications();
-                              Navigator.pop(context);
-                              _showUnreadNotifications(context);
-                            },
-                            icon: Icon(Icons.clear,
-                                color: const Color(0xFF6B57F0),
-                                size:
-                                    MediaQuery.of(context).size.width * 0.0357),
-                            label: Text(
-                              'Clear all',
-                              style: TextStyle(
-                                  color: const Color(0xFF6B57F0),
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: MediaQuery.of(context).size.width *
-                                      0.0368),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16.0),
-                      Container(
-                        width: MediaQuery.of(context).size.width * 0.8,
-                        height: MediaQuery.of(context).size.height * 0.3,
-                        constraints: BoxConstraints(
-                          maxHeight: MediaQuery.of(context).size.height * 0.8,
-                        ),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(
-                              horizontal:
-                                  MediaQuery.of(context).size.width * 0.0357),
-                          child: Center(
-                            child: isLoading
-                                ? Shimmer.fromColors(
-                                    baseColor: Colors.grey[300]!,
-                                    highlightColor: Colors.grey[100]!,
-                                    child: ListView.builder(
-                                      itemCount: 3,
-                                      itemBuilder: (context, index) => Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                            vertical: 8.0),
-                                        child: Container(
-                                          width: double.infinity,
-                                          height: MediaQuery.of(context)
-                                                  .size
-                                                  .height *
-                                              0.0616,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                : notifications.isEmpty
-                                    ? Center(
-                                        child: Column(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            Icon(
-                                              Icons.notifications,
-                                              color: Colors.black,
-                                              size: MediaQuery.of(context)
-                                                      .size
-                                                      .width *
-                                                  0.2054,
-                                            ),
-                                            SizedBox(
-                                                height: MediaQuery.of(context)
-                                                        .size
-                                                        .height *
-                                                    0.0205),
-                                            Text(
-                                              "There are no notification records to display",
-                                              style: TextStyle(
-                                                fontSize: MediaQuery.of(context)
-                                                        .size
-                                                        .width *
-                                                    0.0268,
-                                                color: Colors.black,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      )
-                                    : Column(
-                                        children: [
-                                          Expanded(
-                                            child: ListView.builder(
-                                              itemCount: notifications.length,
-                                              itemBuilder: (context, index) {
-                                                final record =
-                                                    notifications[index];
-                                                return Padding(
-                                                  padding:
-                                                      const EdgeInsets.all(4.0),
-                                                  child: Column(
-                                                    children: [
-                                                      if (record['verb'] !=
-                                                          null)
-                                                        buildListItem(context,
-                                                            record, index),
-                                                    ],
-                                                  ),
-                                                );
-                                              },
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                  const SizedBox(height: 16.0),
+                  SizedBox(
+                    width: MediaQuery.of(context).size.width * 0.8,
+                    height: MediaQuery.of(context).size.height * 0.3,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                          horizontal:
+                          MediaQuery.of(context).size.width * 0.0357),
+                      child: isLoading
+                          ? Shimmer.fromColors(
+                        baseColor: Colors.grey[300]!,
+                        highlightColor: Colors.grey[100]!,
+                        child: ListView.builder(
+                          itemCount: 3,
+                          itemBuilder: (context, index) => Padding(
+                            padding: const EdgeInsets.symmetric(
+                                vertical: 8.0),
+                            child: Container(
+                                width: double.infinity,
+                                height:
+                                MediaQuery.of(context).size.height *
+                                    0.0616,
+                                color: Colors.white),
                           ),
                         ),
                       )
-                    ],
-                  ),
-                  actions: <Widget>[
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          Navigator.pushNamed(context, '/notifications_list');
+                          : notifications.isEmpty
+                          ? Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.notifications,
+                                color: Colors.black,
+                                size: MediaQuery.of(context)
+                                    .size
+                                    .width *
+                                    0.2054),
+                            SizedBox(
+                                height: MediaQuery.of(context)
+                                    .size
+                                    .height *
+                                    0.0205),
+                            Text(
+                                "There are no notification records to display",
+                                style: TextStyle(
+                                    fontSize: MediaQuery.of(context)
+                                        .size
+                                        .width *
+                                        0.0268,
+                                    color: Colors.black,
+                                    fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                      )
+                          : ListView.builder(
+                        itemCount: notifications.length,
+                        itemBuilder: (context, index) {
+                          final record = notifications[index];
+                          return Padding(
+                            padding: const EdgeInsets.all(4.0),
+                            child: record['verb'] != null
+                                ? buildListItem(
+                                context, record, index)
+                                : const SizedBox.shrink(),
+                          );
                         },
-                        style: ElevatedButton.styleFrom(
-                          padding: EdgeInsets.symmetric(
-                              horizontal:
-                                  MediaQuery.of(context).size.width * 0.0134,
-                              vertical:
-                                  MediaQuery.of(context).size.width * 0.0134),
-                          backgroundColor: const Color(0xFF6B57F0),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8.0),
-                          ),
-                          elevation: 0,
-                        ),
-                        child: Text(
-                          'View all notifications',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize:
-                                  MediaQuery.of(context).size.width * 0.0335),
-                        ),
                       ),
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              actions: [
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () =>
+                        Navigator.pushNamed(context, '/notifications_list'),
+                    style: ElevatedButton.styleFrom(
+                      padding: EdgeInsets.symmetric(
+                          horizontal:
+                          MediaQuery.of(context).size.width * 0.0134,
+                          vertical:
+                          MediaQuery.of(context).size.width * 0.0134),
+                      backgroundColor: const Color(0xFF6B57F0),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8.0)),
+                      elevation: 0,
+                    ),
+                    child: Text('View all notifications',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize:
+                            MediaQuery.of(context).size.width * 0.0335)),
+                  ),
                 ),
               ],
             );
@@ -938,540 +926,712 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     final timestamp = DateTime.parse(record['timestamp']);
     final timeAgo = timeago.format(timestamp);
     final user = arguments['employee_name'];
-    return Padding(
-      padding: const EdgeInsets.all(0),
-      child: GestureDetector(
-        onTap: () async {
-          setState(() {});
-        },
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border.all(color: Colors.red.shade100),
-            borderRadius: BorderRadius.circular(8.0),
-            color: Colors.red.shade100,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.white.withOpacity(0.3),
-                spreadRadius: 2,
-                blurRadius: 5,
-                offset: const Offset(0, 3),
+    return GestureDetector(
+      onTap: () async => setState(() {}),
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.red.shade100),
+          borderRadius: BorderRadius.circular(8.0),
+          color: Colors.red.shade100,
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+              vertical: MediaQuery.of(context).size.height * 0.0082),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 16.0, top: 6.0),
+                child: Container(
+                  margin: EdgeInsets.only(
+                      right: MediaQuery.of(context).size.width * 0.0357),
+                  width: MediaQuery.of(context).size.width * 0.0223,
+                  height: MediaQuery.of(context).size.width * 0.0223,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.red.shade500,
+                    border: Border.all(
+                        color: Colors.grey,
+                        width: MediaQuery.of(context).size.width * 0.0022),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(record['verb'],
+                        style: TextStyle(
+                            fontSize:
+                            MediaQuery.of(context).size.width * 0.0313,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 4.0),
+                    Text('$timeAgo by User $user',
+                        style: TextStyle(
+                            fontSize:
+                            MediaQuery.of(context).size.width * 0.0268)),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: GestureDetector(
+                  onTap: () async {
+                    await markReadNotification(record['id']);
+                    Navigator.pop(context);
+                    await _showUnreadNotifications(context);
+                  },
+                  child: Icon(Icons.check,
+                      color: Colors.red.shade500, size: 20.0),
+                ),
               ),
             ],
-          ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-                vertical: MediaQuery.of(context).size.height * 0.0082),
-            child: Container(
-              color: Colors.red.shade100,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(left: 16.0, top: 6.0),
-                    child: Container(
-                      margin: EdgeInsets.only(
-                          right: MediaQuery.of(context).size.width * 0.0357),
-                      width: MediaQuery.of(context).size.width * 0.0223,
-                      height: MediaQuery.of(context).size.width * 0.0223,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.red.shade500,
-                        border: Border.all(
-                            color: Colors.grey,
-                            width: MediaQuery.of(context).size.width * 0.0022),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          record['verb'],
-                          style: TextStyle(
-                              fontSize:
-                                  MediaQuery.of(context).size.width * 0.0313,
-                              fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4.0),
-                        Text(
-                          '$timeAgo by User $user',
-                          style: TextStyle(
-                              fontSize:
-                                  MediaQuery.of(context).size.width * 0.0268),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: GestureDetector(
-                      onTap: () async {
-                        var notificationId = record['id'];
-                        await markReadNotification(notificationId);
-                        Navigator.pop(context);
-                        _showUnreadNotifications(context);
-                      },
-                      child: Icon(
-                        Icons.check,
-                        color: Colors.red.shade500,
-                        size: 20.0,
-                      ),
-                    ),
-                  )
-                ],
-              ),
-            ),
           ),
         ),
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        forceMaterialTransparency: true,
-        backgroundColor: Colors.white,
-        title: const Text(
-          'Modules',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        automaticallyImplyLeading: false,
-        actions: [
-          if (_isPermissionLoading)
-            Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: Shimmer.fromColors(
-                baseColor: Colors.grey[300]!,
-                highlightColor: Colors.grey[100]!,
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            )
-          else ...[
-            Visibility(
-              visible: permissionGeoFencingMapViewCheck,
-              child: IconButton(
-                icon: const Icon(
-                  Icons.settings,
-                  color: Colors.black,
-                ),
-                onPressed: () async {
-                  var faceDetection = await getFaceDetection();
-                  var geoFencingResponse = await getGeoFence();
-                  final prefs = await SharedPreferences.getInstance();
-
-                  bool geoFencingSetupExists = geoFencingResponse != null;
-                  bool geoFencingEnabled =
-                      geoFencingSetupExists ? geoFencingResponse : false;
-
-                  prefs.remove('face_detection');
-                  prefs.setBool("face_detection", faceDetection);
-                  prefs.remove('geo_fencing');
-                  prefs.setBool("geo_fencing", geoFencingEnabled);
-
-                  showDialog(
-                    context: context,
-                    builder: (context) {
-                      bool tempFaceDetection = faceDetection;
-                      bool tempGeofencing = geoFencingEnabled;
-                      bool isGeofencingSetup = geoFencingSetupExists;
-
-                      return StatefulBuilder(
-                        builder: (context, setState) {
-                          return AlertDialog(
-                            title: const Text('Settings'),
-                            content: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                SwitchListTile(
-                                  title: const Text('Face Detection'),
-                                  value: tempFaceDetection,
-                                  onChanged: (val) {
-                                    setState(() {
-                                      tempFaceDetection = val;
-                                    });
-                                    // Immediately apply face detection changes
-                                    if (val) {
-                                      enableFaceDetection();
-                                    } else {
-                                      disableFaceDetection();
-                                    }
-                                  },
-                                ),
-                                SwitchListTile(
-                                  title: const Text('Geofencing'),
-                                  value: tempGeofencing,
-                                  onChanged: (val) async {
-                                    setState(() {
-                                      tempGeofencing = val;
-                                    });
-                                    print('wswsws');
-                                    print(isGeofencingSetup);
-
-                                    if (!isGeofencingSetup && val) {
-                                      Navigator.pop(
-                                          context); // Close settings dialog
-                                      Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              const MapScreen(),
-                                        ),
-                                      );
-                                      return;
-                                    }
-
-                                    if (val) {
-                                      await enableGeoFenceLocation();
-                                    } else {
-                                      await disableGeoFenceLocation();
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('Cancel'),
-                              ),
-                              TextButton(
-                                onPressed: () async {
-                                  final prefs =
-                                      await SharedPreferences.getInstance();
-                                  await prefs.setBool(
-                                      "face_detection", tempFaceDetection);
-                                  await prefs.setBool(
-                                      "geo_fencing", tempGeofencing);
-
-                                  setState(() {
-                                    geoFencingEnabled = tempGeofencing;
-                                  });
-
-                                  Navigator.pop(context);
-                                  await showSavedAnimation();
-                                },
-                                child: const Text('OK'),
-                              ),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
+  Widget _buildModuleCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+            color: const Color(0xFFEEEBFB),
+            borderRadius: BorderRadius.circular(20)),
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                  color: const Color(0xFFCEC7F5),
+                  borderRadius: BorderRadius.circular(14)),
+              child: Icon(icon, color: const Color(0xFF6B57F0), size: 26),
             ),
-            Visibility(
-              visible: permissionGeoFencingMapViewCheck && geoFencingEnabled,
-              child: IconButton(
-                icon: const Icon(
-                  Icons.location_on,
-                  color: Colors.black,
-                ),
-                onPressed: () async {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const MapScreen(),
-                    ),
-                  );
-                },
-              ),
-            ),
-            Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: [
-                IconButton(
-                  icon: const Icon(
-                    Icons.notifications,
-                    color: Colors.black,
-                  ),
-                  onPressed: () {
-                    markAllReadNotification();
-                    Navigator.pushNamed(context, '/notifications_list');
-                    setState(() {
-                      fetchNotifications();
-                      unreadNotificationsCount();
-                    });
-                  },
-                ),
-                if (notificationsCount > 0)
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    child: Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: MediaQuery.of(context).size.width * 0.012,
-                        vertical: MediaQuery.of(context).size.width * 0.004,
-                      ),
-                      decoration: const BoxDecoration(
-                        color: const Color(0xFF6B57F0),
-                        shape: BoxShape.circle,
-                      ),
-                      constraints: BoxConstraints(
-                        minWidth: MediaQuery.of(context).size.width * 0.032,
-                        minHeight: MediaQuery.of(context).size.height * 0.016,
-                      ),
-                      child: Center(
-                        child: Text(
-                          '$notificationsCount',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: MediaQuery.of(context).size.width * 0.018,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            IconButton(
-              icon: const Icon(
-                Icons.logout,
-                color: Colors.black,
-              ),
-              onPressed: () async {
-                await clearToken(context);
-              },
-            )
+            const Spacer(),
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black87)),
+            const SizedBox(height: 4),
+            Text(subtitle,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
           ],
-        ],
+        ),
       ),
-      body: _isPermissionLoading
-          ? Shimmer.fromColors(
-              baseColor: Colors.grey[300]!,
-              highlightColor: Colors.grey[100]!,
-              child: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: ListView(
+    );
+  }
+
+  Widget _buildHomeBody() {
+    // Phase 1 loading → show shimmer skeleton
+    if (_isPermissionLoading) {
+      return Shimmer.fromColors(
+        baseColor: Colors.grey[300]!,
+        highlightColor: Colors.grey[100]!,
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(children: [
+            Container(
+                width: double.infinity,
+                height: 180,
+                decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24))),
+            const SizedBox(height: 20),
+            Container(width: double.infinity, height: 20, color: Colors.white),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                  child: Container(
+                      height: 48,
+                      decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(30)))),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: Container(
+                      height: 48,
+                      decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(30)))),
+            ]),
+            const SizedBox(height: 20),
+            Expanded(
+              child: GridView.count(
+                crossAxisCount: 2,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
+                children: List.generate(
+                    3,
+                        (_) => Container(
+                        decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20)))),
+              ),
+            )
+          ]),
+        ),
+      );
+    }
+
+    final employeeName = arguments['employee_name'] ?? '';
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Welcome Card ──────────────────────────────────────
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF7B6CF6), Color(0xFF6B57F0)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Welcome back,',
+                    style: TextStyle(color: Colors.white70, fontSize: 14)),
+                const SizedBox(height: 4),
+                Text(
+                  employeeName.isNotEmpty ? employeeName : 'Employee',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 20),
+                Row(
                   children: [
-                    const SizedBox(height: 50.0),
-                    const SizedBox(height: 50.0),
-                    Card(
-                      child: ListTile(
-                        leading: Container(
-                          width: 40,
-                          height: 40,
-                          color: Colors.white,
+                    // Pending Alerts tile
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        title: Container(
-                          width: double.infinity,
-                          height: 20,
-                          color: Colors.white,
-                        ),
-                        subtitle: Container(
-                          width: double.infinity,
-                          height: 16,
-                          color: Colors.white,
-                        ),
-                        trailing: Container(
-                          width: 24,
-                          height: 24,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    Card(
-                      child: ListTile(
-                        leading: Container(
-                          width: 40,
-                          height: 40,
-                          color: Colors.white,
-                        ),
-                        title: Container(
-                          width: double.infinity,
-                          height: 20,
-                          color: Colors.white,
-                        ),
-                        subtitle: Container(
-                          width: double.infinity,
-                          height: 16,
-                          color: Colors.white,
-                        ),
-                        trailing: Container(
-                          width: 24,
-                          height: 24,
-                          color: Colors.white,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Pending Alerts',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 12)),
+                            const SizedBox(height: 4),
+                            Text('$notificationsCount',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold)),
+                          ],
                         ),
                       ),
                     ),
-                    Card(
-                      child: ListTile(
-                        leading: Container(
-                          width: 40,
-                          height: 40,
-                          color: Colors.white,
+                    const SizedBox(width: 12),
+                    // Geo Fencing tile — micro shimmer during phase 2
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        title: Container(
-                          width: double.infinity,
-                          height: 20,
-                          color: Colors.white,
-                        ),
-                        subtitle: Container(
-                          width: double.infinity,
-                          height: 16,
-                          color: Colors.white,
-                        ),
-                        trailing: Container(
-                          width: 24,
-                          height: 24,
-                          color: Colors.white,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Geo Fencing',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 12)),
+                            const SizedBox(height: 4),
+                            _isSecondaryLoading
+                                ? Shimmer.fromColors(
+                              baseColor: Colors.white30,
+                              highlightColor: Colors.white54,
+                              child: Container(
+                                  width: 36,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius:
+                                      BorderRadius.circular(4))),
+                            )
+                                : Text(
+                              geoFencingEnabled ? 'On' : 'Off',
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ],
                 ),
+              ],
+            ),
+          ), 
+
+          const SizedBox(height: 24),
+
+          // ── Quick Actions ─────────────────────────────────────
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                    color: const Color(0xFFEEEBFB),
+                    borderRadius: BorderRadius.circular(10)),
+                child:
+                const Icon(Icons.bolt, color: Color(0xFF6B57F0), size: 20),
               ),
-            )
-          : Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: ListView(
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const SizedBox(height: 50.0),
-                  const SizedBox(height: 50.0),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.people),
-                      title: const Text('Employees'),
-                      subtitle: Text(
-                        'View and manage all your employees.',
-                        style: TextStyle(color: Colors.grey.shade700),
-                      ),
-                      trailing: const Icon(Icons.keyboard_arrow_right),
-                      onTap: () {
-                        Navigator.pushNamed(context, '/employees_list',
-                            arguments: permissionCheck);
-                      },
-                    ),
-                  ),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.checklist_rtl),
-                      title: const Text('Attendances'),
-                      subtitle: Text(
-                        'Record and view employee information.',
-                        style: TextStyle(color: Colors.grey.shade700),
-                      ),
-                      trailing: const Icon(Icons.keyboard_arrow_right),
-                      onTap: () {
-                        if (permissionCheck) {
-                          Navigator.pushNamed(context, '/attendance_overview',
-                              arguments: permissionCheck);
-                        } else {
-                          Navigator.pushNamed(context, '/employee_hour_account',
-                              arguments: permissionCheck);
-                        }
-                      },
-                    ),
-                  ),
-                  Card(
-                    child: GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          if (permissionLeaveOverviewCheck) {
-                            Navigator.pushNamed(context, '/leave_overview');
-                          } else {
-                            Navigator.pushNamed(context, '/my_leave_request');
-                          }
-                        });
-                      },
-                      child: ListTile(
-                        leading: const Icon(Icons.calendar_month_outlined),
-                        title: const Text('Leaves'),
-                        subtitle: Text(
-                          'Record and view Leave information',
-                          style: TextStyle(color: Colors.grey.shade700),
-                        ),
-                        trailing: const Icon(Icons.keyboard_arrow_right),
-                      ),
-                    ),
-                  ),
+                  const Text('Quick actions',
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87)),
+                  Text('Do more with fewer taps',
+                      style:
+                      TextStyle(fontSize: 12, color: Colors.grey.shade500)),
                 ],
               ),
-            ),
-      extendBody: true,
-      bottomNavigationBar: (bottomBarPages.length <= maxCount)
-          ? AnimatedNotchBottomBar(
-              notchBottomBarController: _controller,
-              color: const Color(0xFF6B57F0),
-              showLabel: true,
-              notchColor: const Color(0xFF6B57F0),
-              kBottomRadius: 28.0,
-              kIconSize: 24.0,
-              removeMargins: false,
-              bottomBarWidth: MediaQuery.of(context).size.width * 1,
-              durationInMilliSeconds: 500,
-              bottomBarItems: const [
-                BottomBarItem(
-                  inActiveItem: Icon(
-                    Icons.home_filled,
-                    color: Colors.white,
-                  ),
-                  activeItem: Icon(
-                    Icons.home_filled,
-                    color: Colors.white,
-                  ),
-                ),
-                BottomBarItem(
-                  inActiveItem: Icon(
-                    Icons.update_outlined,
-                    color: Colors.white,
-                  ),
-                  activeItem: Icon(
-                    Icons.update_outlined,
-                    color: Colors.white,
-                  ),
-                ),
-                BottomBarItem(
-                  inActiveItem: Icon(
-                    Icons.person,
-                    color: Colors.white,
-                  ),
-                  activeItem: Icon(
-                    Icons.person,
-                    color: Colors.white,
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          Row(
+            children: [
+              // Hour account button
+              Expanded(
+                child: GestureDetector(
+                  onTap: () => Navigator.pushNamed(
+                      context, '/employee_hour_account',
+                      arguments: permissionCheck),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 13, horizontal: 16),
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                          color: const Color(0xFFDDD9FB), width: 1.5),
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.access_time_rounded,
+                            color: const Color(0xFF6B57F0), size: 18),
+                        const SizedBox(width: 8),
+                        const Text('Hour account',
+                            style: TextStyle(
+                                color: Colors.black87,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13)),
+                      ],
+                    ),
                   ),
                 ),
+              ),
+              const SizedBox(width: 12),
+              // Leave request button
+              Expanded(
+                child: GestureDetector(
+                  onTap: () {
+                    if (permissionLeaveOverviewCheck)
+                      Navigator.pushNamed(context, '/leave_overview');
+                    else
+                      Navigator.pushNamed(context, '/my_leave_request');
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 13, horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6B57F0),
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.send_rounded,
+                            color: Colors.white, size: 18),
+                        const SizedBox(width: 8),
+                        const Text('Leave request',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // ── Modules Header ────────────────────────────────────
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                    color: const Color(0xFFEEEBFB),
+                    borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.auto_awesome,
+                    color: Color(0xFF6B57F0), size: 20),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Modules',
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87)),
+                  Text('Your day-to-day toolkit',
+                      style:
+                      TextStyle(fontSize: 12, color: Colors.grey.shade500)),
+                ],
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          // ── Modules Grid ──────────────────────────────────────
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 2,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 14,
+            childAspectRatio: 0.9,
+            children: [
+              _buildModuleCard(
+                icon: Icons.people_alt_rounded,
+                title: 'Employees',
+                subtitle: 'Manage workforce records',
+                onTap: () => Navigator.pushNamed(context, '/employees_list',
+                    arguments: permissionCheck),
+              ),
+              _buildModuleCard(
+                icon: Icons.fingerprint,
+                title: 'Attendance',
+                subtitle: 'Oversee daily presence',
+                onTap: () {
+                  if (permissionCheck)
+                    Navigator.pushNamed(context, '/attendance_overview',
+                        arguments: permissionCheck);
+                  else
+                    Navigator.pushNamed(context, '/employee_hour_account',
+                        arguments: permissionCheck);
+                },
+              ),
+              _buildModuleCard(
+                icon: Icons.calendar_month_outlined,
+                title: 'Leaves',
+                subtitle: 'Approve or request time off',
+                onTap: () => _openLeaveModule(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProfileBody() {
+    if (!_argumentsLoaded) {
+      return const Center(
+          child: CircularProgressIndicator(color: Color(0xFF6B57F0)));
+    }
+    return _EmployeeFormWrapper(arguments: arguments);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: _currentIndex == 1
+          ? null
+          : AppBar(
+              forceMaterialTransparency: _currentIndex != 2,
+              backgroundColor:
+                  _currentIndex == 2 ? const Color(0xFF6B57F0) : Colors.white,
+              elevation: 0,
+              systemOverlayStyle: _currentIndex == 2
+                  ? const SystemUiOverlayStyle(
+                      statusBarColor: Color(0xFF6B57F0),
+                      statusBarIconBrightness: Brightness.light,
+                      statusBarBrightness: Brightness.dark,
+                    )
+                  : SystemUiOverlayStyle.dark,
+              title: _currentIndex == 0
+                  ? Row(
+                      children: [
+                        Image.asset(
+                          'Assets/horilla-logo.png',
+                          width: 28,
+                          height: 28,
+                          fit: BoxFit.contain,
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Greaterchange',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      _currentIndex == 1 ? 'Check In / Out' : 'Profile',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: _currentIndex == 2 ? Colors.white : Colors.black,
+                      ),
+                    ),
+              automaticallyImplyLeading: false,
+              iconTheme: IconThemeData(
+                  color: _currentIndex == 2 ? Colors.white : Colors.black),
+              actions: [
+                if (_isPermissionLoading && _currentIndex == 0)
+                  Padding(
+                    padding: const EdgeInsets.all(8.0),
+                    child: Shimmer.fromColors(
+                      baseColor: Colors.grey[300]!,
+                      highlightColor: Colors.grey[100]!,
+                      child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: const BoxDecoration(
+                              shape: BoxShape.circle, color: Colors.white)),
+                    ),
+                  )
+                else ...[
+                  Visibility(
+                    visible: permissionGeoFencingMapViewCheck,
+                    child: IconButton(
+                      icon: Icon(Icons.settings,
+                          color: _currentIndex == 2
+                              ? Colors.white
+                              : Colors.black),
+                      onPressed: () async {
+                        var faceDetection = await getFaceDetection();
+                        var geoFencingResponse = await getGeoFence();
+                        final prefs = await SharedPreferences.getInstance();
+                        bool geoFencingSetupExists = geoFencingResponse != null;
+                        bool geoFencingEnabledVal =
+                            geoFencingSetupExists ? geoFencingResponse : false;
+                        prefs.setBool("face_detection", faceDetection);
+                        prefs.setBool("geo_fencing", geoFencingEnabledVal);
+                        showDialog(
+                          context: context,
+                          builder: (context) {
+                            bool tempFaceDetection = faceDetection;
+                            bool tempGeofencing = geoFencingEnabledVal;
+                            bool isGeofencingSetup = geoFencingSetupExists;
+                            return StatefulBuilder(
+                              builder: (context, setState) {
+                                return AlertDialog(
+                                  title: const Text('Settings'),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SwitchListTile(
+                                        title: const Text('Face Detection'),
+                                        value: tempFaceDetection,
+                                        onChanged: (val) {
+                                          setState(() => tempFaceDetection = val);
+                                          val
+                                              ? enableFaceDetection()
+                                              : disableFaceDetection();
+                                        },
+                                      ),
+                                      SwitchListTile(
+                                        title: const Text('Geofencing'),
+                                        value: tempGeofencing,
+                                        onChanged: (val) async {
+                                          setState(() => tempGeofencing = val);
+                                          if (!isGeofencingSetup && val) {
+                                            Navigator.pop(context);
+                                            Navigator.push(
+                                                context,
+                                                MaterialPageRoute(
+                                                    builder: (context) =>
+                                                    const MapScreen()));
+                                            return;
+                                          }
+                                          val
+                                              ? await enableGeoFenceLocation()
+                                              : await disableGeoFenceLocation();
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                        onPressed: () => Navigator.pop(context),
+                                        child: const Text('Cancel')),
+                                    TextButton(
+                                      onPressed: () async {
+                                        final prefs =
+                                        await SharedPreferences.getInstance();
+                                        await prefs.setBool(
+                                            "face_detection", tempFaceDetection);
+                                        await prefs.setBool(
+                                            "geo_fencing", tempGeofencing);
+                                        setState(
+                                                () => geoFencingEnabled = tempGeofencing);
+                                        Navigator.pop(context);
+                                        await showSavedAnimation();
+                                      },
+                                      child: const Text('OK'),
+                                    ),
+                                  ],
+                                );
+                              },
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  Visibility(
+                    visible: permissionGeoFencingMapViewCheck && geoFencingEnabled,
+                    child: IconButton(
+                      icon: Icon(Icons.location_on,
+                          color: _currentIndex == 2
+                              ? Colors.white
+                              : Colors.black),
+                      onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (context) => const MapScreen())),
+                    ),
+                  ),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    alignment: Alignment.center,
+                    children: [
+                      IconButton(
+                        icon: Icon(Icons.notifications,
+                            color: _currentIndex == 2
+                                ? Colors.white
+                                : Colors.black),
+                        onPressed: () {
+                          Navigator.pushNamed(context, '/notifications_list');
+                        },
+                      ),
+                      if (notificationsCount > 0)
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          child: Container(
+                            padding: EdgeInsets.symmetric(
+                                horizontal:
+                                MediaQuery.of(context).size.width * 0.012,
+                                vertical:
+                                MediaQuery.of(context).size.width * 0.004),
+                            decoration: const BoxDecoration(
+                                color: Color(0xFF6B57F0), shape: BoxShape.circle),
+                            constraints: BoxConstraints(
+                                minWidth:
+                                MediaQuery.of(context).size.width * 0.032,
+                                minHeight:
+                                MediaQuery.of(context).size.height * 0.016),
+                            child: Center(
+                              child: Text('$notificationsCount',
+                                  style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize:
+                                      MediaQuery.of(context).size.width * 0.018,
+                                      fontWeight: FontWeight.bold),
+                                  textAlign: TextAlign.center),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.logout,
+                        color: _currentIndex == 2
+                            ? Colors.white
+                            : Colors.black),
+                    onPressed: () async {
+                      final shouldLogout = await _confirmLogout(context);
+                      if (!shouldLogout) return;
+                      await clearToken(context);
+                    },
+                  ),
+                ],
               ],
-              onTap: (index) async {
-                switch (index) {
-                  case 0:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(context, '/home');
-                    });
-                    break;
-                  case 1:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(
-                          context, '/employee_checkin_checkout');
-                    });
-                    break;
-                  case 2:
-                    Future.delayed(const Duration(milliseconds: 1000), () {
-                      Navigator.pushNamed(context, '/employees_form',
-                          arguments: arguments);
-                    });
-                    break;
-                }
-              },
-            )
-          : null,
+            ),
+
+      body: IndexedStack(
+        index: _currentIndex,
+        children: [
+          _builtTabs.contains(0) ? _buildHomeBody() : const SizedBox.shrink(),
+          _builtTabs.contains(1)
+              ? const CheckInCheckOutFormPage(showAppBar: true)
+              : const SizedBox.shrink(),
+          _builtTabs.contains(2) ? _buildProfileBody() : const SizedBox.shrink(),
+        ],
+      ),
+
+      extendBody: true,
+
+      bottomNavigationBar: AnimatedNotchBottomBar(
+        notchBottomBarController: _controller,
+        color: const Color(0xFF6B57F0),
+        showLabel: true,
+        notchColor: const Color(0xFF6B57F0),
+        kBottomRadius: 28.0,
+        kIconSize: 24.0,
+        removeMargins: false,
+        bottomBarWidth: MediaQuery.of(context).size.width,
+        durationInMilliSeconds: 300,
+        bottomBarItems: const [
+          BottomBarItem(
+            inActiveItem: Icon(Icons.home_filled, color: Colors.white),
+            activeItem: Icon(Icons.home_filled, color: Colors.white),
+          ),
+          BottomBarItem(
+            inActiveItem: Icon(Icons.update_outlined, color: Colors.white),
+            activeItem: Icon(Icons.update_outlined, color: Colors.white),
+          ),
+          BottomBarItem(
+            inActiveItem: Icon(Icons.person, color: Colors.white),
+            activeItem: Icon(Icons.person, color: Colors.white),
+          ),
+        ],
+        onTap: (index) {
+          _setTab(index);
+        },
+      ),
     );
   }
 
@@ -1486,11 +1646,12 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
           label: 'close',
           textColor: Colors.white,
           onPressed: () async {
-            setState(() => isAlertSet = false);
-            isDeviceConnected = await InternetConnectionChecker().hasConnection;
+            if (mounted) setState(() => isAlertSet = false);
+            isDeviceConnected =
+            await InternetConnectionChecker().hasConnection;
             if (!isDeviceConnected && !isAlertSet) {
               showSnackBar();
-              setState(() => isAlertSet = true);
+              if (mounted) setState(() => isAlertSet = true);
             }
           },
         ),
@@ -1500,42 +1661,47 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   }
 }
 
-class Home extends StatelessWidget {
-  const Home({Key? key}) : super(key: key);
+// ─────────────────────────────────────────────────────────────────────────────
+// _EmployeeFormWrapper
+// ─────────────────────────────────────────────────────────────────────────────
+class _EmployeeFormWrapper extends StatelessWidget {
+  final Map<String, dynamic> arguments;
+  const _EmployeeFormWrapper({Key? key, required this.arguments})
+      : super(key: key);
 
   @override
   Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Navigator.pushNamed(context, '/home');
-    });
-    return Container(
-      color: Colors.white,
-      child: const Center(child: Text('Page 1')),
+    return Navigator(
+      onGenerateInitialRoutes: (navigator, initialRoute) {
+        return [
+          MaterialPageRoute(
+            settings: RouteSettings(arguments: arguments),
+            builder: (innerContext) => EmployeeFormPage(),
+          ),
+        ];
+      },
+      onPopPage: (route, result) => false,
     );
   }
+}
+
+class Home extends StatelessWidget {
+  const Home({Key? key}) : super(key: key);
+  @override
+  Widget build(BuildContext context) =>
+      Container(color: Colors.white, child: const Center(child: Text('Page 1')));
 }
 
 class Overview extends StatelessWidget {
   const Overview({Key? key}) : super(key: key);
-
   @override
-  Widget build(BuildContext context) {
-    return Container(
-        color: Colors.white, child: const Center(child: Text('Page 2')));
-  }
+  Widget build(BuildContext context) =>
+      Container(color: Colors.white, child: const Center(child: Text('Page 2')));
 }
 
 class User extends StatelessWidget {
   const User({Key? key}) : super(key: key);
-
   @override
-  Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Navigator.pushNamed(context, '/user');
-    });
-    return Container(
-      color: Colors.white,
-      child: const Center(child: Text('Page 1')),
-    );
-  }
+  Widget build(BuildContext context) =>
+      Container(color: Colors.white, child: const Center(child: Text('Page 3')));
 }

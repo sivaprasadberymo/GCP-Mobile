@@ -1,11 +1,12 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_html/flutter_html.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:html/parser.dart' as html_parser;
+import '../api/api_client.dart';
+import '../api/attendance_api.dart';
 
 class AttendanceOverview extends StatefulWidget {
   const AttendanceOverview({super.key});
@@ -50,9 +51,6 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   bool permissionHourAccount = false;
 
   bool _drawerPermissionOverview = false;
-  bool _drawerPermissionAttendance = false;
-  bool _drawerPermissionAttendanceRequest = false;
-  bool _drawerPermissionHourAccount = false;
   bool _isPermissionCheckComplete = false;
   late String getToken = '';
 
@@ -78,11 +76,6 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
     final prefs = await SharedPreferences.getInstance();
     setState(() {
       _drawerPermissionOverview = prefs.getBool("perm_overview") ?? false;
-      _drawerPermissionAttendance = prefs.getBool("perm_attendance") ?? false;
-      _drawerPermissionAttendanceRequest =
-          prefs.getBool("perm_attendance_request") ?? false;
-      _drawerPermissionHourAccount =
-          prefs.getBool("perm_hour_account") ?? false;
       _isPermissionCheckComplete = true;
     });
   }
@@ -111,29 +104,19 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> permissionChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/permission-check/attendance');
-
     try {
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/attendance/permission-check/attendance',
+      );
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         setState(() {
           _drawerPermissionOverview = true;
-          _drawerPermissionAttendance = true;
-          _drawerPermissionAttendanceRequest = true;
-          _drawerPermissionHourAccount = true;
         });
       } else {
         setState(() {
-          _drawerPermissionAttendanceRequest = true;
-          _drawerPermissionHourAccount = true;
+          _drawerPermissionOverview = true;
         });
       }
     } catch (e) {
@@ -143,14 +126,12 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
       arguments = {
@@ -189,15 +170,10 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> getAllOfflineEmployees(int page) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/offline-employees/list/?page=$page');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/offline-employees/list/?page=$page',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       var data = jsonDecode(response.body);
       setState(() {
@@ -220,14 +196,10 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> getTodayAttendance() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/attendance/today-attendance/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/today-attendance/',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         todayAttendance =
@@ -240,15 +212,10 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> getOfflineEmployeeCount() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/offline-employees/count/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/offline-employees/count/',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         offlineEmpCount = jsonDecode(response.body)['count'].toString();
@@ -299,15 +266,10 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> getAllOvertimeValidateEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance/list/ot?page=$currentPage');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance/list/ot?page=$currentPage',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         requestsOvertimeValidate.addAll(
@@ -324,15 +286,10 @@ class _AttendanceOverviewState extends State<AttendanceOverview>
   }
 
   Future<void> getAllNonValidatedAttendance() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance/list/non-validated?page=$currentPage');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance/list/non-validated?page=$currentPage',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         requestsNonValidAttendance.addAll(
@@ -1266,24 +1223,14 @@ void _showEmailDialog(
 
 Future<String> getConvertedMailTemplate(
     String templateId, String recordId) async {
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typedServerUrl = prefs.getString("typed_url");
+  final context = await ApiClient.contextFromPrefs();
+  if (context == null) return 'Error: Missing auth';
 
-  var uri = Uri.parse('$typedServerUrl/api/attendance/converted-mail-template');
-
-  var request = http.MultipartRequest('PUT', uri);
-
-  request.headers.addAll({
-    "Authorization": "Bearer $token",
-  });
-
-  request.fields['template_id'] = templateId;
-  request.fields['employee_id'] = recordId;
-
-  var streamedResponse = await request.send();
-
-  var response = await http.Response.fromStream(streamedResponse);
+  final response = await AttendanceApi.convertMailTemplate(
+    context: context,
+    templateId: templateId,
+    employeeId: recordId,
+  );
 
   if (response.statusCode == 200) {
     var data = jsonDecode(response.body);
@@ -1294,15 +1241,10 @@ Future<String> getConvertedMailTemplate(
 }
 
 Future<Map<String, String>> getTemplate() async {
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typedServerUrl = prefs.getString("typed_url");
-
-  var uri = Uri.parse('$typedServerUrl/api/attendance/mail-templates');
-  var response = await http.get(uri, headers: {
-    "Content-Type": "application/json",
-    "Authorization": "Bearer $token",
-  });
+  final response = await ApiClient.getFromPrefs(
+    '/api/attendance/mail-templates',
+  );
+  if (response == null) return {};
   if (response.statusCode == 200) {
     List<Map<String, dynamic>> templateList =
         List<Map<String, dynamic>>.from(jsonDecode(response.body));
@@ -1323,21 +1265,15 @@ Future<Map<String, String>> getTemplate() async {
 
 Future<void> sendEmail(
     String recordId, String subject, String fetchedBodyContent) async {
-  final prefs = await SharedPreferences.getInstance();
-  var token = prefs.getString("token");
-  var typedServerUrl = prefs.getString("typed_url");
+  final context = await ApiClient.contextFromPrefs();
+  if (context == null) return;
 
-  var uri =
-      Uri.parse('$typedServerUrl/api/attendance/offline-employee-mail-send');
-
-  var request = http.MultipartRequest('POST', uri);
-
-  request.headers['Authorization'] = 'Bearer $token';
-
-  request.fields['employee_id'] = recordId;
-  request.fields['subject'] = subject;
-  request.fields['body'] = fetchedBodyContent;
-  var response = await request.send();
+  final response = await AttendanceApi.sendOfflineEmployeeMail(
+    context: context,
+    employeeId: recordId,
+    subject: subject,
+    body: fetchedBodyContent,
+  );
   if (response.statusCode == 200) {
     print('Email Sent Successfully');
   } else {}
@@ -1346,8 +1282,8 @@ Future<void> sendEmail(
 Widget buildOvertimeValidate(
     List<Map<String, dynamic>> requestsOvertimeValidate,
     baseUrl,
-    scrollController,
-    token) {
+    token,
+    scrollController) {
   return Padding(
     padding: const EdgeInsets.all(8.0),
     child: ListView.builder(

@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:multiselect_dropdown_flutter/multiselect_dropdown_flutter.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class SelectedLeaveType extends StatefulWidget {
   const SelectedLeaveType({super.key});
@@ -15,6 +15,8 @@ class SelectedLeaveType extends StatefulWidget {
 
 class _SelectedLeaveType extends State<SelectedLeaveType> {
   int? typeId;
+  bool _initialized = false;
+  late Future<void> _permissionsFuture;
   int maxCount = 5;
   String? typeName;
   List<Map<String, dynamic>> leaveType = [];
@@ -47,6 +49,23 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   @override
   void initState() {
     super.initState();
+  }
+
+  // Route arguments are not available in initState — use didChangeDependencies
+  // which runs after the first build so ModalRoute.of(context) is populated.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+
+    final args = ModalRoute.of(context)!.settings.arguments as Map;
+    typeId = args['selectedTypeId'].toInt();
+
+    // Cache the future so the FutureBuilder in the drawer does not restart
+    // on every setState() call.
+    _permissionsFuture = checkPermissions();
+
     getSelectedLeaveType();
     getAllAssignedLeave();
     getAssignedLeaveType();
@@ -65,21 +84,18 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> checkPermissions() async {
-    await permissionLeaveOverviewChecks();
-    await permissionLeaveTypeChecks();
-    await permissionLeaveRequestChecks();
-    await permissionLeaveAssignChecks();
+    // Run all four permission checks in parallel instead of sequentially
+    await Future.wait([
+      permissionLeaveOverviewChecks(),
+      permissionLeaveTypeChecks(),
+      permissionLeaveRequestChecks(),
+      permissionLeaveAssignChecks(),
+    ]);
   }
 
   Future<void> permissionLeaveOverviewChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-perm/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-perm/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveOverviewCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -91,14 +107,8 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> permissionLeaveTypeChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-type/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-type/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveTypeCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -110,14 +120,8 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> permissionLeaveRequestChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-request/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-request/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveRequestCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -129,14 +133,8 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> permissionLeaveAssignChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/check-assign/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/check-assign/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       permissionLeaveAssignCheck = true;
       permissionMyLeaveRequestCheck = true;
@@ -192,14 +190,12 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -239,14 +235,8 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> getAllAssignedLeave() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/assign-leave/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/leave/assign-leave/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         allAssign = jsonDecode(response.body);
@@ -255,17 +245,11 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   void assignLeaves(List<int> employeeIds) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     for (int employeeId in employeeIds) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/leave/assign-leave/?employee_id=$employeeId&leave_type_id=$typeId');
-
-      var response = await http.put(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.putFromPrefs(
+        '/api/leave/assign-leave/?employee_id=$employeeId&leave_type_id=$typeId',
+      );
+      if (response == null) return;
       if (response.statusCode == 200) {
         setState(() {});
       }
@@ -274,79 +258,53 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
 
   Future<void> assignLeave(
       List<dynamic> selectedEmployeeIds, String typeName) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/leave/assign-leave/?leave_type_id=$typeName');
-    var response = await http.post(uri,
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer $token",
-        },
-        body: jsonEncode({
-          "employee_ids": selectedEmployeeIds,
-          "leave_type_ids": [typeId],
-        }));
+    await ApiClient.postFromPrefs(
+      '/api/leave/assign-leave/?leave_type_id=$typeName',
+      body: jsonEncode({
+        "employee_ids": selectedEmployeeIds,
+        "leave_type_ids": [typeId],
+      }),
+    );
   }
 
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     employeeItems.clear();
     employeeItemsId.clear();
 
     int page = 1;
-    bool hasMore = true;
 
-    while (hasMore) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
+    while (true) {
+      final response = await ApiClient.getFromPrefs(
+        '/api/employee/employee-selector?page=$page',
+      );
+      if (response == null || response.statusCode != 200) break;
+
+      final data = jsonDecode(response.body);
+      final results = data['results'] as List? ?? [];
+
+      if (results.isEmpty) break;
+
+      setState(() {
+        for (var employee in results) {
+          final fullName =
+              "${employee['employee_first_name'] ?? ''} ${employee['employee_last_name'] ?? ''}"
+                  .trim();
+          employeeItems.add(fullName);
+          employeeItemsId.add(employee['id']);
+        }
       });
 
-      if (response.statusCode == 200) {
-        var data = jsonDecode(response.body);
-        var results = data['results'];
-
-        if (results.isEmpty) {
-          hasMore = false;
-          break;
-        }
-
-        setState(() {
-          for (var employee in results) {
-            String fullName =
-                "${employee['employee_first_name'] ?? ''} ${employee['employee_last_name'] ?? ''}"
-                    .trim();
-            employeeItems.add(fullName);
-            employeeItemsId.add(employee['id']);
-          }
-        });
-
-        page++;
-      } else {
-        // Stop on any unexpected status code (not 200)
-        print("Error fetching employees: ${response.statusCode}");
-        hasMore = false;
-      }
+      // Stop when there is no next page instead of waiting for a 404
+      if (data['next'] == null) break;
+      page++;
     }
   }
 
   Future<void> getAssignedLeaveType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/leave/assign-leave/?leave_type_id=$typeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/leave/assign-leave/?leave_type_id=$typeId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         leaveType = List<Map<String, dynamic>>.from(
@@ -357,26 +315,23 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
   }
 
   Future<void> getSelectedLeaveType() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/leave/leave-type/$typeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
-    if (response.statusCode == 200) {
-      setState(() {
-        typeDetails = jsonDecode(response.body);
-        isLoading = false;
-      });
+    try {
+      final response =
+          await ApiClient.getFromPrefs('/api/leave/leave-type/$typeId');
+      if (response != null && response.statusCode == 200) {
+        setState(() {
+          typeDetails = jsonDecode(response.body);
+        });
+      }
+    } finally {
+      // Always stop the loading spinner — a failed fetch must not freeze the UI
+      if (mounted) setState(() => isLoading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final args = ModalRoute.of(context)!.settings.arguments as Map;
-    typeId = args['selectedTypeId'].toInt();
     String typeName = args['selectedTypeName']!.toString();
     return Scaffold(
       key: _scaffoldKey,
@@ -929,7 +884,7 @@ class _SelectedLeaveType extends State<SelectedLeaveType> {
       ),
       drawer: Drawer(
         child: FutureBuilder<void>(
-          future: checkPermissions(),
+          future: _permissionsFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               // Show shimmer effect while waiting

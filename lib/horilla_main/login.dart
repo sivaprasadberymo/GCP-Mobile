@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
+import '../api/auth_api.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -51,16 +51,18 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _login() async {
     String username = usernameController.text.trim();
     String password = passwordController.text.trim();
-    String url = '$fixedServerAddress/api/auth/login/';
 
     try {
-      http.Response response = await http.post(
-        Uri.parse(url),
-        body: {'username': username, 'password': password},
+      final response = await AuthApi.login(
+        baseUrl: fixedServerAddress,
+        username: username,
+        password: password,
       ).timeout(Duration(seconds: 3));
 
       if (response.statusCode == 200) {
         final responseBody = jsonDecode(response.body);
+        // Log full login response for debugging in the console.
+        debugPrint('Login response: ${jsonEncode(responseBody)}');
 
         var token = responseBody['access'] ?? '';
         var employeeId = responseBody['employee']?['id'] ?? 0;
@@ -85,6 +87,9 @@ class _LoginPageState extends State<LoginPage> {
 
         Navigator.pushReplacementNamed(context, '/home');
       } else {
+        debugPrint(
+          'Login failed: status=${response.statusCode}, body=${response.body}',
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Invalid email or password'),
@@ -122,10 +127,10 @@ class _LoginPageState extends State<LoginPage> {
           width: double.infinity,
           height: double.infinity,
 
-          /// 🔥 Background Image Added Here
+          /// Background image
           decoration: BoxDecoration(
             image: DecorationImage(
-              image: AssetImage("Assets/bg.png"), // <-- your local image
+              image: AssetImage("Assets/bg.png"),
               fit: BoxFit.fill,
             ),
           ),

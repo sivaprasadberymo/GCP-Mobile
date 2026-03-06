@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
-import 'package:Greaterchange/horilla_main/home.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
 import 'checkin_checkout_form.dart';
+import '../../api/api_client.dart';
+import '../../api/facedetection_api.dart';
 
 class CameraSetupPage extends StatefulWidget {
   final List<CameraDescription> cameras;
@@ -133,32 +133,19 @@ class _CameraSetupPageState extends State<CameraSetupPage> {
     if (_capturedImage == null) return;
 
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
-    var request = http.MultipartRequest(
-      'POST',
-      Uri.parse('$typedServerUrl/api/facedetection/setup/'),
-    );
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return;
 
     try {
-      // Prepare file for upload
-      var attachment =
-          await http.MultipartFile.fromPath('image', _capturedImage!.path);
       String fileName = _capturedImage!.name;
 
       // Save image path in prefs
       await prefs.setString("imagePath", fileName);
 
-      // Add file + headers
-      request.files.add(attachment);
-      request.headers['Authorization'] = 'Bearer $token';
-
-      // Send request
-      var streamedResponse = await request.send();
-
-      // Convert to normal Response to access body
-      var response = await http.Response.fromStream(streamedResponse);
+      final response = await FaceDetectionApi.uploadSetupImage(
+        context: apiContext,
+        filePath: _capturedImage!.path,
+      );
 
       print('===== Upload Debug Info =====');
       print("Request: ${response.request}");
@@ -388,7 +375,7 @@ class _CameraSetupPageState extends State<CameraSetupPage> {
                         label: const Text('Retake'),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.red[700],
-                          side: BorderSide(color: Colors.red!),
+                          side: const BorderSide(color: Colors.red),
                           padding: const EdgeInsets.symmetric(
                               horizontal: 20, vertical: 12),
                           shape: RoundedRectangleBorder(

@@ -4,12 +4,13 @@ import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:Greaterchange/checkin_checkout/checkin_checkout_views/setup_imageface.dart';
-import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
 import 'checkin_checkout_form.dart';
 import '../controllers/face_detection_controller.dart';
+import '../../api/api_client.dart';
+import '../../api/attendance_api.dart';
 
 class FaceScanner extends StatefulWidget {
   final Map userDetails;
@@ -123,15 +124,10 @@ class _FaceScannerState extends State<FaceScanner>
             ? faceDetectionImage.substring(1)
             : faceDetectionImage;
         imageUrl = '$cleanedServerUrl/$cleanedPath';
-      } else if (imagePath != null) {
+      } else {
         final cleanedPath =
             imagePath.startsWith('/') ? imagePath.substring(1) : imagePath;
         imageUrl = '$cleanedServerUrl/media/$cleanedPath';
-      }
-
-      if (imageUrl == null) {
-        if (mounted) showImageAlertDialog(context);
-        return;
       }
 
       debugPrint("🔎 Fetching biometric image: $imageUrl");
@@ -283,9 +279,9 @@ class _FaceScannerState extends State<FaceScanner>
     if (!isMatched || !mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString("token");
-    final typedServerUrl = prefs.getString("typed_url");
     final geoFencing = prefs.getBool("geo_fencing") ?? false;
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return;
 
     if (geoFencing && widget.userLocation == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -296,14 +292,8 @@ class _FaceScannerState extends State<FaceScanner>
 
     try {
       final endpoint = widget.attendanceState == 'NOT_CHECKED_IN'
-          ? 'api/attendance/clock-in/'
-          : 'api/attendance/clock-out/';
-
-      final uri = Uri.parse('$typedServerUrl/$endpoint');
-      final headers = {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      };
+          ? 'clock-in/'
+          : 'clock-out/';
 
       final body = geoFencing
           ? jsonEncode({
@@ -312,7 +302,11 @@ class _FaceScannerState extends State<FaceScanner>
             })
           : jsonEncode({});
 
-      final response = await http.post(uri, headers: headers, body: body);
+      final response = await AttendanceApi.post(
+        apiContext,
+        endpoint,
+        body: body,
+      );
 
       if (response.statusCode == 200 && mounted) {
         Navigator.pop(context, {

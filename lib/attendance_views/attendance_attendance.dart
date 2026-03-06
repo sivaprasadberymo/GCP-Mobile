@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
+import '../api/api_client.dart';
 
 class AttendanceAttendance extends StatefulWidget {
   const AttendanceAttendance({super.key});
@@ -390,10 +390,6 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future getMyAttendance({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     if (reset) {
       currentPage = 1;
       requestsMyAttendance.clear();
@@ -401,12 +397,10 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
     }
     if (!hasMoreMyAttendance) return; // 🚫 No more data, skip
 
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/my-attendance?page=$currentPage&search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token"
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/my-attendance?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final results = List<Map<String, dynamic>>.from(
@@ -430,10 +424,6 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future getAllNonValidatedAttendance({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     if (reset) {
       currentPage = 1;
       requestsNonValidAttendance.clear();
@@ -441,12 +431,10 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
     }
     if (!hasMoreNonValidated) return;
 
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance/list/non-validated?page=$currentPage&search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token"
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance/list/non-validated?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final results = List<Map<String, dynamic>>.from(
@@ -470,10 +458,6 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future getAllOvertimeAttendance({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     if (reset) {
       currentPage = 1;
       requestsOvertimeAttendance.clear();
@@ -481,12 +465,10 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
     }
     if (!hasMoreOvertime) return;
 
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance/list/ot?page=$currentPage&search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token"
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance/list/ot?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final results = List<Map<String, dynamic>>.from(
@@ -510,10 +492,6 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future getAllValidatedAttendance({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     if (reset) {
       currentPage = 1;
       requestsValidatedAttendance.clear();
@@ -522,12 +500,10 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
     if (!hasMoreValidated) return;
     print('current page: $currentPage');
 
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance/list/validated?page=$currentPage&search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token"
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance/list/validated?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final results = List<Map<String, dynamic>>.from(
@@ -604,14 +580,12 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -646,16 +620,13 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
     if (_permissionsLoaded) return;
 
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
 
     try {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/attendance/permission-check/attendance');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/attendance/permission-check/attendance',
+        prefs: prefs,
+      );
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         setState(() {
@@ -695,29 +666,17 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   void managerChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/employee/manager-check/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/employee/manager-check/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       managerCheck = true;
     }
   }
 
   void attendanceTypeChecks() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance-type-check/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response =
+        await ApiClient.getFromPrefs('/api/attendance/attendance-type-check/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       print(response.body);
       attendanceTypeCheck = true;
@@ -725,14 +684,8 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> getShiftDetails() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/base/employee-shift/');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs('/api/base/employee-shift/');
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         for (var rec in jsonDecode(response.body)) {
@@ -746,21 +699,15 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     employeeItems.clear();
     employeeIdMap.clear();
 
     for (var page = 1;; page++) {
       print('Fetching employee page: $page');
-      var uri = Uri.parse(
-          '$typedServerUrl/api/employee/employee-selector?page=$page');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/employee/employee-selector?page=$page',
+      );
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -787,18 +734,10 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> createNewAttendance(Map<String, dynamic> createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse('$typedServerUrl/api/attendance/attendance/');
     String employeeIdString = createdDetails['employee_id'];
     employeeIdString.split(',');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/attendance/attendance/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "attendance_date": createdDetails['attendance_date'],
@@ -812,6 +751,7 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
         "minimum_hour": createdDetails['minimum_hour'],
       }),
     );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       isSaveClick = false;
@@ -863,18 +803,9 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> updateAttendance(Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = updatedDetails['id'].toString();
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance/$attendanceId');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/attendance/attendance/$attendanceId',
       body: jsonEncode({
         "employee_id": updatedDetails['employee_id'],
         "attendance_date": updatedDetails['attendance_date'],
@@ -888,6 +819,7 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
         "minimum_hour": updatedDetails['minimum_hour'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       _errorMessage = null;
@@ -937,18 +869,9 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
 
   Future<void> updateOvertimeAttendance(
       Map<String, dynamic> updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = updatedDetails['id'].toString();
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance/$attendanceId');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/attendance/attendance/$attendanceId',
       body: jsonEncode({
         "employee_id": updatedDetails['employee_id'],
         "attendance_date": updatedDetails['attendance_date'],
@@ -962,6 +885,7 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
         "minimum_hour": updatedDetails['minimum_hour'],
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       _errorMessage = null;
@@ -1008,16 +932,11 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> deleteAttendance(Map<String, dynamic> deletedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = deletedDetails['id'].toString();
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance/$attendanceId');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.deleteFromPrefs(
+      '/api/attendance/attendance/$attendanceId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -1030,16 +949,11 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
 
   Future<void> deleteNonValidatedAttendance(
       Map<String, dynamic> deletedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = deletedDetails['id'].toString();
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance/$attendanceId');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.deleteFromPrefs(
+      '/api/attendance/attendance/$attendanceId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -1053,16 +967,11 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> validateAttendance(Map<String, dynamic> deletedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = deletedDetails['id'].toString();
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance-validate/$attendanceId');
-    var response = await http.put(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.putFromPrefs(
+      '/api/attendance/attendance-validate/$attendanceId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -1074,16 +983,11 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
   }
 
   Future<void> validateOverTime(Map<String, dynamic> deletedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     String attendanceId = deletedDetails['id'].toString();
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/overtime-approve/$attendanceId');
-    var response = await http.put(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.putFromPrefs(
+      '/api/attendance/overtime-approve/$attendanceId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -4842,7 +4746,7 @@ class _AttendanceAttendance extends State<AttendanceAttendance>
                           ],
                         ),
                       ),
-                      managerCheck != null
+                      managerCheck
                           ? Row(
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [

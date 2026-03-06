@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
 import 'package:shimmer/shimmer.dart';
+import '../api/api_client.dart';
 
 class HourAccountFormPage extends StatefulWidget {
   const HourAccountFormPage({super.key});
@@ -98,8 +98,6 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   late String baseUrl = '';
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  List<Widget> _drawerItems = [];
-
   bool permissionOverview = false;
   bool permissionAttendance = false;
   bool permissionAttendanceRequest = false;
@@ -159,17 +157,12 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
 
   Future permissionChecks() async {
     if (_permissionsLoaded) return;
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
 
     try {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/attendance/permission-check/attendance');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await ApiClient.getFromPrefs(
+        '/api/attendance/permission-check/attendance',
+      );
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         setState(() {
@@ -231,14 +224,11 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
       arguments = {
@@ -269,10 +259,6 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future getHourAccountRecords({bool reset = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     if (reset) {
       currentPage = 1;
       requests.clear();
@@ -282,13 +268,10 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
 
     if (!hasMoreRecords) return;
 
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance-hour-account?page=$currentPage&search=$searchText');
-
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token"
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/attendance/attendance-hour-account?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -315,23 +298,15 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future<void> getEmployees() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-
     employeeItems.clear();
     employeeIdMap.clear();
     allEmployeeList.clear();
 
     for (var page = 1;; page++) {
-      var uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-selector?page=$page',
+      final response = await ApiClient.getFromPrefs(
+        '/api/employee/employee-selector?page=$page',
       );
-
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      if (response == null) return;
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -363,17 +338,8 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future<void> addOvertime() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance-hour-account/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/attendance/attendance-hour-account/',
       body: jsonEncode({
         "employee_id": employeeIdValue[employeeIdValue.length - 1],
         "month": selectedMonth,
@@ -383,6 +349,7 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
         "overtime": overtimeHoursController.text
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         currentPage = 0;
@@ -393,18 +360,9 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future<void> updateHourAccountRecords(updatedDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var hourAccountId = updatedDetails['id'];
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance-hour-account/$hourAccountId/');
-    var response = await http.put(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.putFromPrefs(
+      '/api/attendance/attendance-hour-account/$hourAccountId/',
       body: jsonEncode({
         "employee_id": updatedDetails['employee_id'],
         "month": updatedDetails['month'],
@@ -414,6 +372,7 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
         "overtime": updatedDetails['overtime']
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -426,17 +385,8 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future<void> createHourAccountRecords(createdDetails) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri =
-        Uri.parse('$typedServerUrl/api/attendance/attendance-hour-account/');
-    var response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await ApiClient.postFromPrefs(
+      '/api/attendance/attendance-hour-account/',
       body: jsonEncode({
         "employee_id": createdDetails['employee_id'],
         "month": createdDetails['month'],
@@ -446,6 +396,7 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
         "overtime": createdDetails['overtime']
       }),
     );
+    if (response == null) return;
     if (response.statusCode == 200) {
       isSaveClick = false;
       currentPage = 0;
@@ -617,16 +568,10 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   Future<void> deleteHourAccountRecord(int hourAccountId) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/attendance/attendance-hour-account/$hourAccountId/');
-
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.deleteFromPrefs(
+      '/api/attendance/attendance-hour-account/$hourAccountId/',
+    );
+    if (response == null) return;
     if (response.statusCode == 204) {
       setState(() {
         isSaveClick = false;
@@ -654,8 +599,6 @@ class _HourAccountFormPageState extends State<HourAccountFormPage> {
   }
 
   void _showEditHourAccount(BuildContext context, Map<String, dynamic> record) {
-    TextEditingController yearController =
-        TextEditingController(text: record['year'] ?? '');
     TextEditingController workedEditingHoursController =
         TextEditingController(text: record['worked_hours'] ?? '');
     TextEditingController pendingEditingHoursController =

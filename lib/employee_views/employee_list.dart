@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animated_notch_bottom_bar/animated_notch_bottom_bar/animated_notch_bottom_bar.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
+import '../api/api_client.dart';
 
 class EmployeeListPage extends StatefulWidget {
   const EmployeeListPage({super.key});
@@ -35,7 +35,6 @@ class _EmployeeListPageState extends State<EmployeeListPage> {
   late String baseUrl = '';
   late String getToken = '';
   bool isLoading = true;
-  bool _isShimmer = true;
   bool hasMore = true;
   bool hasNoMore = false;
   String nextPage = '';
@@ -43,7 +42,6 @@ class _EmployeeListPageState extends State<EmployeeListPage> {
   @override
   void initState() {
     super.initState();
-    _simulateLoading();
     _scrollController.addListener(_scrollListener);
     prefetchData();
     getEmployeeDetails();
@@ -86,14 +84,12 @@ class _EmployeeListPageState extends State<EmployeeListPage> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/employees/$employeeId',
+      prefs: prefs,
+    );
+    if (response == null) return;
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -124,23 +120,11 @@ class _EmployeeListPageState extends State<EmployeeListPage> {
     }
   }
 
-  Future<void> _simulateLoading() async {
-    await Future.delayed(const Duration(seconds: 2));
-    setState(() {
-      _isShimmer = false;
-    });
-  }
-
   Future<void> getEmployeeDetails() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/employee/list/employees?page=$currentPage&search=$searchText');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await ApiClient.getFromPrefs(
+      '/api/employee/list/employees?page=$currentPage&search=$searchText',
+    );
+    if (response == null) return;
     if (response.statusCode == 200) {
       setState(() {
         requests.addAll(
@@ -318,6 +302,9 @@ class _EmployeeListPageState extends State<EmployeeListPage> {
         forceMaterialTransparency: true,
         backgroundColor: Colors.white,
         automaticallyImplyLeading: false,
+        leading: IconButton(onPressed: (){
+          Navigator.pop(context);
+        }, icon: Icon(Icons.arrow_back)),
         title: const Text('Employees', style: TextStyle(color: Colors.black)),
         actions: const [],
       ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:Greaterchange/checkin_checkout/checkin_checkout_views/stopwatch.dart';
 import 'package:permission_handler/permission_handler.dart' as AppSettings;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,10 +12,14 @@ import 'package:geolocator/geolocator.dart';
 import '../../horilla_main/home.dart';
 import 'face_detection.dart';
 import 'package:intl/intl.dart';
-import 'package:http/http.dart' as http;
+import '../../api/api_client.dart';
+import '../../api/attendance_api.dart';
+import '../../api/employee_api.dart';
+import '../../api/facedetection_api.dart';
 
 class CheckInCheckOutFormPage extends StatefulWidget {
-  const CheckInCheckOutFormPage({super.key});
+  final bool showAppBar;
+  const CheckInCheckOutFormPage({super.key, this.showAppBar = true});
 
   @override
   _CheckInCheckOutFormPageState createState() =>
@@ -35,7 +40,8 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   late String requestsEmpMyShiftName = '';
   bool clockCheckBool = false;
   bool clockCheckedIn = false; // true => user is currently checked-in
-  bool isLoading = true;
+  bool isLoading = false;
+  bool _isProfileLoading = false;
   bool isCheckIn = false;
 
   String? checkInFormattedTime = '00:00';
@@ -59,12 +65,17 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   static const _kCheckInTs = 'check_in_timestamp';
   static const _kLastElapsedMs = 'last_elapsed_ms';
   static const _kCheckinDisplay = 'checkin_display_str';
+  static const _kProfileFirstName = 'ci_profile_first_name';
+  static const _kProfileLastName = 'ci_profile_last_name';
+  static const _kProfileBadgeId = 'ci_profile_badge_id';
+  static const _kProfileDepartment = 'ci_profile_department';
+  static const _kProfileWorkInfoId = 'ci_profile_work_info_id';
+  static const _kProfileShiftName = 'ci_profile_shift_name';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    fetchToken();
     swipeDirection = 'Swipe to Check-In';
     _initializeData();
   }
@@ -189,25 +200,30 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
 
   Future<void> _initializeData() async {
     try {
-      final faceDetectionEnabled = await getFaceDetection();
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool("face_detection", faceDetectionEnabled);
-
-      await _initializeLocation();
-      await Future.wait<void>([
-        prefetchData(),
+      // Phase 1: local-only (fast) to show UI quickly
+      await Future.wait([
         _loadClockStateUIOnly(),
-        getBaseUrl(),
-        getLoginEmployeeRecord(),
-        getCheckIn(), // sync with server
+        _restoreTimerFromLocal(),
+        _loadCachedProfileUIOnly(),
       ]);
 
-      // Always restore from local so timer persists even if API is slow/offline
-      await _restoreTimerFromLocal();
+      // Phase 2: background work (do not block first paint)
+      unawaited(() async {
+        final faceDetectionEnabled = await getFaceDetection();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool("face_detection", faceDetectionEnabled);
+      }());
 
-      setState(() {
-        isLoading = false;
-      });
+      unawaited(_initializeLocation());
+      unawaited(getBaseUrl());
+      unawaited(fetchToken());
+      unawaited(getCheckIn()); // sync with server
+
+      // Single employee fetch replacing the previous duplicate
+      // prefetchData() + getLoginEmployeeRecord() calls (both hit the same endpoint).
+      unawaited(() async {
+        await _fetchEmployeeAndWorkInfo();
+      }());
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -311,16 +327,10 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   }
 
   Future<void> getCheckIn() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    if (typedServerUrl == null || token == null) return;
+    final apiContext = await ApiClient.contextFromPrefs();
+    if (apiContext == null) return;
 
-    final uri = Uri.parse('$typedServerUrl/api/attendance/checking-in');
-    final response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await AttendanceApi.get(apiContext, 'checking-in');
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -360,22 +370,17 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   Future<Map<String, dynamic>?> _postCheckoutGeoOrSimple(
       {required bool geoFencing}) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    if (typedServerUrl == null || token == null) return null;
-    final uri = Uri.parse('$typedServerUrl/api/attendance/clock-out/');
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return null;
     final body = geoFencing
         ? jsonEncode({
             "latitude": userLocation?.latitude,
             "longitude": userLocation?.longitude,
           })
         : null;
-    final response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await AttendanceApi.post(
+      apiContext,
+      'clock-out/',
       body: body,
     );
     if (response.statusCode == 200) {
@@ -391,22 +396,17 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   Future<Map<String, dynamic>?> _postCheckinGeoOrSimple(
       {required bool geoFencing}) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    if (typedServerUrl == null || token == null) return null;
-    final uri = Uri.parse('$typedServerUrl/api/attendance/clock-in/');
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return null;
     final body = geoFencing
         ? jsonEncode({
             "latitude": userLocation?.latitude,
             "longitude": userLocation?.longitude,
           })
         : null;
-    final response = await http.post(
-      uri,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      },
+    final response = await AttendanceApi.post(
+      apiContext,
+      'clock-in/',
       body: body,
     );
     if (response.statusCode == 200) {
@@ -424,26 +424,37 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: const Color(0xFF6B57F0),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout, color: Colors.white),
-            onPressed: () async {
-              await clearToken();
-              stopwatchManager.resetStopwatch();
-              await _setIsCheckedIn(false);
-              await _clearCheckInTime();
-              await _saveLastElapsed(Duration.zero);
-              if (mounted) Navigator.pushNamed(context, '/login');
-            },
-          ),
-        ],
-      ),
-      body: isLoading
-          ? _buildLoadingWidget()
-          : _buildCheckInCheckoutWidget(getToken),
+      appBar: widget.showAppBar
+          ? AppBar(
+              automaticallyImplyLeading: false,
+              backgroundColor: const Color(0xFF6B57F0),
+              elevation: 0,
+              systemOverlayStyle: const SystemUiOverlayStyle(
+                statusBarColor: Color(0xFF6B57F0),
+                statusBarIconBrightness: Brightness.light,
+                statusBarBrightness: Brightness.dark,
+              ),
+              title: const Text('Check In / Out',
+                  style: TextStyle(color: Colors.white)),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.logout, color: Colors.white),
+                  onPressed: () async {
+                    final shouldLogout = await _confirmLogout(context);
+                    if (!shouldLogout) return;
+                    await clearToken();
+                    stopwatchManager.resetStopwatch();
+                    await _setIsCheckedIn(false);
+                    await _clearCheckInTime();
+                    await _saveLastElapsed(Duration.zero);
+                    if (mounted) Navigator.pushNamed(context, '/login');
+                  },
+                ),
+              ],
+            )
+          : null,
+      extendBodyBehindAppBar: widget.showAppBar,
+      body: _buildCheckInCheckoutWidget(getToken),
       bottomNavigationBar: AnimatedNotchBottomBar(
         notchBottomBarController: _controller,
         color: const Color(0xFF6B57F0),
@@ -468,23 +479,17 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
             activeItem: Icon(Icons.person, color: Colors.white),
           ),
         ],
-        onTap: (index) async {
+        onTap: (index) {
           switch (index) {
             case 0:
-              Future.delayed(const Duration(milliseconds: 1000), () {
-                Navigator.pushNamed(context, '/home');
-              });
+              Navigator.pushNamed(context, '/home');
               break;
             case 1:
-              Future.delayed(const Duration(milliseconds: 1000), () {
-                Navigator.pushNamed(context, '/employee_checkin_checkout');
-              });
+              Navigator.pushNamed(context, '/employee_checkin_checkout');
               break;
             case 2:
-              Future.delayed(const Duration(milliseconds: 1000), () {
-                Navigator.pushNamed(context, '/employees_form',
-                    arguments: arguments);
-              });
+              Navigator.pushNamed(context, '/employees_form',
+                  arguments: arguments);
               break;
           }
         },
@@ -516,143 +521,141 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
         else
           _headerClockOut(),
         SizedBox(height: MediaQuery.of(context).size.height * 0.02),
-        _profileCard(token),
+        if (_isProfileLoading) _skeletonCard() else _profileCard(token),
         SizedBox(height: MediaQuery.of(context).size.height * 0.02),
-        _actionButton(), // <-- button replaces swipe
+        _actionButton(),
       ],
     );
   }
 
   // ---- Header widgets ----
   Widget _headerClockIn() {
+    final topPad = MediaQuery.of(context).padding.top;
+    final topPadding = topPad + 4.0;
     return Container(
       color: const Color(0xFF6B57F0),
-      height: MediaQuery.of(context).size.height * 0.25,
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Clock In',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20)),
-                Text('00:00:00', style: TextStyle(color: Colors.white)),
-              ],
-            ),
-            SizedBox(height: MediaQuery.of(context).size.height * 0.05),
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    IconButton(
-                      onPressed: () {},
-                      icon: const Icon(Icons.access_alarm),
+      padding: EdgeInsets.fromLTRB(16.0, topPadding, 16.0, 16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Clock In',
+                  style: TextStyle(
                       color: Colors.white,
-                      iconSize: 40,
-                    ),
-                    StreamBuilder<int>(
-                      stream: Stream.periodic(const Duration(milliseconds: 250),
-                          (_) {
-                        return stopwatchManager.elapsed.inMilliseconds;
-                      }),
-                      builder: (context, snapshot) {
-                        final ms = snapshot.data ?? 0;
-                        final d = Duration(milliseconds: ms);
-                        final formatted =
-                            '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
-                        return Text(
-                          formatted,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 25),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Text('Clocked In: ',
-                        style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 20)),
+              Text('00:00:00', style: TextStyle(color: Colors.white)),
+            ],
+          ),
+          SizedBox(height: MediaQuery.of(context).size.height * 0.015),
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    onPressed: () {},
+                    icon: const Icon(Icons.access_alarm),
+                    color: Colors.white,
+                    iconSize: 40,
+                  ),
+                  StreamBuilder<int>(
+                    stream: Stream.periodic(const Duration(milliseconds: 250),
+                        (_) {
+                      return stopwatchManager.elapsed.inMilliseconds;
+                    }),
+                    builder: (context, snapshot) {
+                      final ms = snapshot.data ?? 0;
+                      final d = Duration(milliseconds: ms);
+                      final formatted =
+                          '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+                      return Text(
+                        formatted,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
-                            fontSize: 15)),
-                    Text(
-                      checkInFormattedTime ??
-                          DateFormat('h:mm a').format(DateTime.now()),
-                      style: const TextStyle(
+                            fontSize: 25),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Text('Clocked In: ',
+                      style: TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.bold,
-                          fontSize: 15),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
+                          fontSize: 15)),
+                  Text(
+                    checkInFormattedTime ??
+                        DateFormat('h:mm a').format(DateTime.now()),
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _headerClockOut() {
+    final topPad = MediaQuery.of(context).padding.top;
+    final topPadding = topPad + 4.0;
     return Container(
       color: const Color(0xFF6B57F0),
-      height: MediaQuery.of(context).size.height * 0.25,
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('Clock Out',
-                    style: TextStyle(
+      padding: EdgeInsets.fromLTRB(16.0, topPadding, 16.0, 16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Clock Out',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 20)),
+              Text(elapsedTimeString,
+                  style: const TextStyle(color: Colors.white)),
+            ],
+          ),
+          SizedBox(height: MediaQuery.of(context).size.height * 0.015),
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    onPressed: () {},
+                    icon: const Icon(Icons.access_alarm),
+                    color: Colors.white,
+                    iconSize: 40,
+                  ),
+                  Text(
+                    elapsedTimeString,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
-                        fontSize: 20)),
-                Text(elapsedTimeString,
-                    style: const TextStyle(color: Colors.white)),
-              ],
-            ),
-            SizedBox(height: MediaQuery.of(context).size.height * 0.05),
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    IconButton(
-                      onPressed: () {},
-                      icon: const Icon(Icons.access_alarm),
-                      color: Colors.white,
-                      iconSize: 40,
-                    ),
-                    Text(
-                      elapsedTimeString,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 25),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
+                        fontSize: 25),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1037,22 +1040,142 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
     );
   }
 
+  Future<bool> _confirmLogout(BuildContext context) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Logout'),
+          content: const Text('Do you want to log out?'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Logout'),
+            ),
+          ],
+        );
+      },
+    );
+    return result ?? false;
+  }
+
+  // Merged replacement for prefetchData() + getLoginEmployeeRecord().
+  // Both previously called EmployeeApi.fetchEmployee() independently —
+  // this makes a single call and populates both the arguments map and
+  // the display state fields.
+  Future<void> _fetchEmployeeAndWorkInfo() async {
+    final prefs = await SharedPreferences.getInstance();
+    final employeeId = prefs.getInt("employee_id");
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null || employeeId == null) return;
+
+    final response = await EmployeeApi.fetchEmployee(
+      apiContext,
+      employeeId: employeeId,
+    );
+    if (response.statusCode == 200) {
+      final body = jsonDecode(response.body);
+
+      // Populate arguments map (used by other screens/features)
+      arguments = {
+        'employee_id': body['id'],
+        'employee_name':
+            '${body['employee_first_name']} ${body['employee_last_name']}',
+        'badge_id': body['badge_id'],
+        'email': body['email'],
+        'phone': body['phone'],
+        'date_of_birth': body['dob'],
+        'gender': body['gender'],
+        'address': body['address'],
+        'country': body['country'],
+        'state': body['state'],
+        'city': body['city'],
+        'qualification': body['qualification'],
+        'experience': body['experience'],
+        'marital_status': body['marital_status'],
+        'children': body['children'],
+        'emergency_contact': body['emergency_contact'],
+        'emergency_contact_name': body['emergency_contact_name'],
+        'employee_work_info_id': body['employee_work_info_id'],
+        'employee_bank_details_id': body['employee_bank_details_id'],
+        'employee_profile': body['employee_profile'],
+      };
+
+      // Populate display state fields
+      setState(() {
+        requestsEmpMyFirstName = body['employee_first_name'] ?? '';
+        requestsEmpMyLastName = body['employee_last_name'] ?? '';
+        requestsEmpMyBadgeId = body['badge_id'] ?? '';
+        requestsEmpMyDepartment = body['department_name'] ?? '';
+        requestsEmpProfile = body['employee_profile'] ?? '';
+        requestsEmpMyWorkInfoId = body['employee_work_info_id'] ?? '';
+        requestsEmpMyShiftName = body['shift_name'] ?? requestsEmpMyShiftName;
+      });
+      await _saveCachedProfileFromApi(body);
+
+      // Fetch shift name in background; don't block first profile render.
+      unawaited(getLoginEmployeeWorkInfoRecord(requestsEmpMyWorkInfoId));
+    }
+  }
+
+  Future<void> _loadCachedProfileUIOnly() async {
+    final prefs = await SharedPreferences.getInstance();
+    final cachedFirst = prefs.getString(_kProfileFirstName) ?? '';
+    final cachedLast = prefs.getString(_kProfileLastName) ?? '';
+    final cachedBadge = prefs.getString(_kProfileBadgeId) ?? '';
+    final cachedDepartment = prefs.getString(_kProfileDepartment) ?? '';
+    final cachedWorkInfoId = prefs.getString(_kProfileWorkInfoId) ?? '';
+    final cachedShift = prefs.getString(_kProfileShiftName) ?? '';
+    if (cachedFirst.isEmpty &&
+        cachedLast.isEmpty &&
+        cachedBadge.isEmpty &&
+        cachedDepartment.isEmpty &&
+        cachedWorkInfoId.isEmpty &&
+        cachedShift.isEmpty) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      requestsEmpMyFirstName = cachedFirst;
+      requestsEmpMyLastName = cachedLast;
+      requestsEmpMyBadgeId = cachedBadge;
+      requestsEmpMyDepartment = cachedDepartment;
+      requestsEmpMyWorkInfoId = cachedWorkInfoId;
+      requestsEmpMyShiftName = cachedShift;
+      _isProfileLoading = false;
+    });
+  }
+
+  Future<void> _saveCachedProfileFromApi(Map<String, dynamic> body) async {
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setString(_kProfileFirstName, body['employee_first_name'] ?? ''),
+      prefs.setString(_kProfileLastName, body['employee_last_name'] ?? ''),
+      prefs.setString(_kProfileBadgeId, body['badge_id'] ?? ''),
+      prefs.setString(_kProfileDepartment, body['department_name'] ?? ''),
+      prefs.setString(_kProfileWorkInfoId, body['employee_work_info_id'] ?? ''),
+      prefs.setString(_kProfileShiftName, body['shift_name'] ?? ''),
+    ]);
+  }
+
   Future<void> prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
     var geo_fencing = prefs.getBool("geo_fencing");
     if (geo_fencing == true) {
       userLocation = await fetchCurrentLocation();
     }
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    if (typedServerUrl == null || token == null || employeeId == null) return;
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null || employeeId == null) return;
 
-    final uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    final response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await EmployeeApi.fetchEmployee(
+      apiContext,
+      employeeId: employeeId,
+    );
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
       arguments = {
@@ -1111,16 +1234,14 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
 
   Future<void> getLoginEmployeeRecord() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    if (typedServerUrl == null || token == null || employeeId == null) return;
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null || employeeId == null) return;
 
-    final uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    final response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await EmployeeApi.fetchEmployee(
+      apiContext,
+      employeeId: employeeId,
+    );
     if (response.statusCode == 200) {
       final body = jsonDecode(response.body);
       setState(() {
@@ -1138,18 +1259,14 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
   Future<void> getLoginEmployeeWorkInfoRecord(
       String requestsEmpMyWorkInfoId) async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    if (typedServerUrl == null ||
-        token == null ||
-        requestsEmpMyWorkInfoId.isEmpty) return;
+    if (requestsEmpMyWorkInfoId.isEmpty) return;
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return;
 
-    final uri = Uri.parse(
-        '$typedServerUrl/api/employee/employee-work-information/$requestsEmpMyWorkInfoId');
-    final response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await EmployeeApi.get(
+      apiContext,
+      'employee-work-information/$requestsEmpMyWorkInfoId',
+    );
     if (response.statusCode == 200) {
       final body = jsonDecode(response.body);
       setState(() {
@@ -1180,15 +1297,10 @@ class _CheckInCheckOutFormPageState extends State<CheckInCheckOutFormPage>
 
   Future<bool> getFaceDetection() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    if (typedServerUrl == null || token == null) return false;
+    final apiContext = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (apiContext == null) return false;
 
-    final uri = Uri.parse('$typedServerUrl/api/facedetection/config/');
-    final response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final response = await FaceDetectionApi.get(apiContext, 'config/');
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);

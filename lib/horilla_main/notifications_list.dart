@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:timeago/timeago.dart' as timeago;
+import '../api/api_client.dart';
+import '../api/employee_api.dart';
+import '../api/notifications_api.dart';
 
 class NotificationsList extends StatefulWidget {
   const NotificationsList({super.key});
@@ -47,14 +49,14 @@ class _NotificationsListState extends State<NotificationsList> {
 
   void prefetchData() async {
     final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
     var employeeId = prefs.getInt("employee_id");
-    var uri = Uri.parse('$typedServerUrl/api/employee/employees/$employeeId');
-    var response = await http.get(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs(prefs: prefs);
+    if (context == null || employeeId == null) return;
+
+    final response = await EmployeeApi.fetchEmployee(
+      context,
+      employeeId: employeeId,
+    );
 
     if (response.statusCode == 200) {
       final responseData = jsonDecode(response.body);
@@ -89,16 +91,14 @@ class _NotificationsListState extends State<NotificationsList> {
   }
 
   Future<void> fetchNotifications() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+
     if (currentPage != 0) {
-      var uri = Uri.parse(
-          '$typedServerUrl/api/notifications/notifications/list/all?page=$currentPage');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await NotificationsApi.fetchAll(
+        context: context,
+        page: currentPage,
+      );
 
       if (response.statusCode == 200) {
         setState(() {
@@ -126,12 +126,9 @@ class _NotificationsListState extends State<NotificationsList> {
       }
     } else {
       currentPage = 1;
-      var uri =
-          Uri.parse('$typedServerUrl/api/notifications/notifications/list/all');
-      var response = await http.get(uri, headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer $token",
-      });
+      final response = await NotificationsApi.fetchAllFirstPage(
+        context: context,
+      );
 
       if (response.statusCode == 200) {
         setState(() {
@@ -159,15 +156,10 @@ class _NotificationsListState extends State<NotificationsList> {
   }
 
   Future<void> clearAllNotification() async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/notifications/notifications/bulk-delete/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+
+    final response = await NotificationsApi.bulkDelete(context: context);
     if (response.statusCode == 200) {
       setState(() {
         notifications.clear();
@@ -177,15 +169,13 @@ class _NotificationsListState extends State<NotificationsList> {
   }
 
   Future<void> deleteIndividualNotification(int notificationId) async {
-    final prefs = await SharedPreferences.getInstance();
-    var token = prefs.getString("token");
-    var typedServerUrl = prefs.getString("typed_url");
-    var uri = Uri.parse(
-        '$typedServerUrl/api/notifications/notifications/$notificationId/');
-    var response = await http.delete(uri, headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer $token",
-    });
+    final context = await ApiClient.contextFromPrefs();
+    if (context == null) return;
+
+    final response = await NotificationsApi.deleteNotification(
+      context: context,
+      notificationId: notificationId,
+    );
     if (response.statusCode == 200) {
       notifications.removeWhere((item) => item['id'] == notificationId);
       fetchNotifications();
@@ -201,6 +191,11 @@ class _NotificationsListState extends State<NotificationsList> {
         backgroundColor: Colors.white,
         title:
             const Text('Notifications', style: TextStyle(color: Colors.black)),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.black),
+          onPressed: () => Navigator.of(context).pop(),
+          tooltip: 'Back',
+        ),
         automaticallyImplyLeading: false,
         actions: [
           Padding(
